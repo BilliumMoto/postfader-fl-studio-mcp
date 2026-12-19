@@ -16,9 +16,10 @@ Design constraints this file works within:
   in practice is MIDI SysEx through FL's own `device` module. This fork of
   the bridge starts only that transport; the TCP and file mailbox classes
   remain below for deterministic tests but are never started.
-* This fork also removed Piano Roll targeting and plug-in preset selection:
-  their commands are in no command list and not in HANDLERS, so the bridge
-  refuses them like any unknown command.
+* This fork also removed upstream's Piano Roll targeting and plug-in preset
+  selection: their commands are in no command list and not in HANDLERS, so the
+  bridge refuses them like any unknown command. Its own piano_roll commands
+  are below.
 * Every FL API call must happen on FL Studio's own thread. FL calls `OnIdle`
   roughly every 20 ms, so all I/O is polled there and nothing touches the API
   from a background thread.

@@ -37,7 +37,7 @@ from typing import Any, Literal, Protocol
 
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from .bridge_client import BridgeError, get_client
+from .bridge_client import BridgeCommandError, BridgeError, get_client
 from .verified_writer import VerifiedWriter
 
 
@@ -57,6 +57,9 @@ MESSAGE_WINDOW = "TMsgForm"
 # A dialog with a 28,560 character title took 4.8 seconds to appear.
 DIALOG_SECONDS = 30.0
 CLOSE_SECONDS = 3.0
+# How soon a dialog closes once FL Studio has handled the server's key. One that
+# closes later may have been closed by the user.
+KEY_SECONDS = 0.3
 # How long a new dialog or message without the run's ID may stay before it counts
 # as someone else's.
 STRANGER_SECONDS = 2.0
@@ -64,6 +67,7 @@ USER_SECONDS = 60.0
 POLL_SECONDS = 0.03
 # The dialog's title text before its first "|", which the result quotes.
 TITLE_START_LENGTH = 160
+UNKNOWN_EDIT = "the dialog closed without the server's key, such as by the user, so its edit may be there"
 
 Outcome = Literal[
     "accepted",
@@ -142,7 +146,9 @@ class PianoRollScriptReport(_Model):
     stopped_because: str | None
     runs: list[PianoRollRunResult]
     seconds: float
-    view_restored: bool
+    view_restored: bool = Field(
+        description="The selected channels, the pattern and whether a Piano Roll shows are as before. FL Studio doesn't say which channel the Piano Roll showed, so that can differ.",
+    )
 
 
 class PianoRollTarget(_Model):
@@ -248,8 +254,21 @@ def settings() -> tuple[tuple[str, ...], Path]:
     return names, path
 
 
+def _read_state(client: Any) -> dict[str, Any]:
+    """Read the target, or refuse with the fix when FL Studio's script predates this command."""
+
+    try:
+        return client.call("piano_roll.state")
+    except BridgeCommandError as error:
+        if "unknown command" not in str(error):
+            raise
+        raise PianoRollRefusal(
+            "FL Studio runs an older Universal Bridge script without these commands. Close FL Studio, "
+            "rerun setup to install the current one, and start FL Studio again.") from error
+
+
 def read_target(client: Any = None) -> PianoRollTarget:
-    state = (client or get_client()).call("piano_roll.state")
+    state = _read_state(client or get_client())
     return PianoRollTarget(**{name: state[name] for name in PianoRollTarget.model_fields})
 
 
@@ -347,11 +366,11 @@ class PianoRollScriptRunner:
         try:
             self._choose_script(run, before)
             return self._await_dialog(run, before)
-        except BaseException:
+        except BaseException as error:
             # The dialog may have opened while another problem ended the wait.
             late = self._find_dialog(run, before)
             if late is not None:
-                self._close(late, "escape")
+                self._abandon(late, error)
             raise
         finally:
             # The Piano Roll script reads the marker before its dialog opens.
@@ -430,28 +449,53 @@ class PianoRollScriptRunner:
         if window is None:
             raise _Stop(
                 "no_dialog",
-                "the script's dialog didn't open within %d seconds; if it opens later, close it "
-                "with Cancel" % DIALOG_SECONDS)
+                "the script's dialog wasn't seen within %d seconds. If it opens later, close it with "
+                "Cancel. It may also have been closed at once, or the mouse may have picked another "
+                "menu item, so read the channel before trying again" % DIALOG_SECONDS)
         return window
 
     def _close(self, window: int, key: Literal["enter", "escape"]) -> bool:
-        """Close a script dialog. Return False if the user closed it before any key was posted."""
+        """Close a script dialog. Return whether the server's key closed it.
 
-        posted = False
-        for _ in range(2):
-            if not self.windows.is_open(window):
-                return posted
-            posted = self.windows.post_key(window, key) or posted
-            if self._wait(CLOSE_SECONDS, lambda: not self.windows.is_open(window)):
-                return posted
-        raise _Stop("dialog_stuck", "the script's dialog didn't close; close it with Cancel")
+        False means the user may have: it was already closed, or it stayed open after FL
+        Studio had handled the key.
+        """
+
+        def closed() -> bool:
+            return not self.windows.is_open(window)
+
+        if closed():
+            return False
+        if self.windows.post_key(window, key):
+            if self._wait(KEY_SECONDS, closed):
+                return True
+            # FL Studio may be busy. It answers this only after it has handled the key.
+            with contextlib.suppress(BridgeError):
+                self._state()
+                if self._wait(KEY_SECONDS, closed):
+                    return True
+        if self._wait(CLOSE_SECONDS, closed):
+            return False
+        self.windows.post_key(window, key)
+        if self._wait(CLOSE_SECONDS, closed):
+            return False
+        raise _Stop(
+            "dialog_stuck",
+            "the script's dialog didn't close; close it with Cancel, then read the channel, since "
+            "its edit may be there")
 
     def _cancel(self, window: int) -> str:
         """Cancel a dialog and return what became of its edit."""
 
-        if self._close(window, "escape"):
-            return "it was cancelled"
-        return "the user closed its dialog first, so its edit may be there"
+        return "it was cancelled" if self._close(window, "escape") else UNKNOWN_EDIT
+
+    def _abandon(self, window: int, error: BaseException) -> None:
+        """Cancel a dialog after a problem, and say so if its edit may still be there."""
+
+        if not self._close(window, "escape") and isinstance(error, Exception):
+            raise _Stop(
+                error.outcome if isinstance(error, _Stop) else "failed",
+                "%s; %s" % (error, UNKNOWN_EDIT)) from error
 
     def _run(self, run: PianoRollRun, result: dict[str, Any]) -> str | None:
         """Do one run and set its outcome. Return why the call must stop after it, if it must."""
@@ -472,7 +516,7 @@ class PianoRollScriptRunner:
             result["outcome"] = "accepted" if run.accept == "auto" else "cancelled"
         else:
             result["outcome"] = "closed_by_user"
-            stop = "the user closed the script's dialog first, so its edit may or may not be there"
+            stop = UNKNOWN_EDIT
         # The dialog is closed, so a problem here can't change the outcome.
         try:
             if not self._on_target(run):
@@ -484,8 +528,15 @@ class PianoRollScriptRunner:
     def _confirm(self, run: PianoRollRun) -> None:
         window, title = self._open(run, CONFIRM_SUFFIX)
         if not self._close(window, "escape"):
-            raise _Stop("closed_by_user", "the user closed its dialog first, so the edit may have been made twice")
-        (self.folder / (run.run_id + CONFIRM_SUFFIX)).write_text(title, encoding="utf-8")
+            raise _Stop(
+                "closed_by_user",
+                "its dialog closed without the server's key, such as by the user, so the edit may have "
+                "been made twice")
+        self._save(run, CONFIRM_SUFFIX, title)
+
+    def _save(self, run: PianoRollRun, suffix: str, title: str) -> None:
+        # Half of a character pair can't be written as UTF-8, and must not stop the report.
+        (self.folder / (run.run_id + suffix)).write_text(title, encoding="utf-8", errors="replace")
 
     def _open(self, run: PianoRollRun, suffix: str) -> tuple[int, str]:
         """Start the script and return its dialog and title, read from the right target."""
@@ -497,9 +548,9 @@ class PianoRollScriptRunner:
                 raise OSError("the title of the script's dialog couldn't be read")
             on_target = self._on_target(run)
             if on_target and suffix == RUN_SUFFIX:
-                (self.folder / (run.run_id + suffix)).write_text(title, encoding="utf-8")
-        except BaseException:
-            self._close(window, "escape")
+                self._save(run, suffix, title)
+        except BaseException as error:
+            self._abandon(window, error)
             raise
         if not on_target:
             raise _Stop(
@@ -522,7 +573,7 @@ class PianoRollScriptRunner:
         windows = self.windows.visible(self.pid)
         if MAIN_WINDOW not in windows.values():
             raise PianoRollRefusal("The connected FL Studio has no visible main window.")
-        view = self._state()
+        view = _read_state(self.client)
         if view["menu_open"] or {SCRIPT_DIALOG, MESSAGE_WINDOW, MENU_WINDOW} & set(windows.values()):
             raise PianoRollRefusal("FL Studio has a menu or dialog open; close it first.")
         # A server that stopped during a run can have left one.
@@ -548,7 +599,7 @@ class PianoRollScriptRunner:
                     self._confirm(run)
                     result["confirming_run"] = True
                 except (_Stop, BridgeError, OSError) as error:
-                    stopped = "the confirming run failed: %s" % error
+                    stopped = "; ".join(filter(None, (stopped, "the confirming run failed: %s" % error)))
             if stopped is not None:
                 break
         return PianoRollScriptReport(

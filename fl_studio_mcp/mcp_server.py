@@ -3305,10 +3305,11 @@ async def piano_roll_run_script(
     each run it opens that channel's Piano Roll, starts the script from its
     menu, saves the title of the script's dialog for the script's own tool to
     read, and accepts or cancels the dialog as the run says. It stops at the
-    first run that doesn't go as asked; the rest are not_run. After a stop, or
-    if this call times out, read the channel before trying again. Every run,
-    also a cancelled one, adds an entry to FL Studio's undo history. Windows
-    only. Never saves the project."""
+    first run that doesn't go as asked; the rest are not_run. After a stop, read
+    the channel before trying again. If this call times out, it may still be
+    running: a new one is refused until it ends. Every run, also a cancelled
+    one, adds an entry to FL Studio's undo history. Windows only. Never saves
+    the project."""
     return await _mix(
         run_piano_roll_script, script_name, runs, session_fingerprint=session_fingerprint)
 
