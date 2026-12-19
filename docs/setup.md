@@ -156,10 +156,10 @@ The desktop bundle (`manifest.json`) has no setting for them, so this needs a
 client whose configuration you edit yourself.
 
 For each channel and pattern, the server opens that Piano Roll, writes
-`current_run.py` (one line, `RUN_ID = "..."`) to the folder, and chooses the
-script from the Piano Roll menu. The script must:
+`current_run.py` (`RUN_ID = "..."` and `CONFIRMING = True` or `False`) to the
+folder, and chooses the script from the Piano Roll menu. The script must:
 
-- read `RUN_ID` from `current_run.py` when FL Studio loads it, and find what to
+- read both from `current_run.py` when FL Studio loads it, and find what to
   do under that ID. Python keeps imported modules between runs, so remove
   `current_run` from `sys.modules` before importing it. FL Studio's Piano Roll
   Python can't open files but can import modules, so requests can be Python
@@ -167,7 +167,11 @@ script from the Piano Roll menu. The script must:
 - open a `ScriptDialog` whose title holds that ID in its first 160 characters.
   The title is the script's only way to report back, and it can be long: a
   title of 28,560 characters arrived whole in FL Studio 26.2.1;
-- make its edits in `apply`, so cancelling the dialog undoes them.
+- make its edits in `apply`, so cancelling the dialog undoes them;
+- edit nothing when `CONFIRMING` is `True`, whatever the user clicks, and show
+  the notes it finds in the title. This second run is the only way to see
+  whether the edit was made;
+- do nothing when `current_run.py` doesn't exist.
 
 This is a limit of FL Studio: while a call runs, a menu and a small dialog show
 on screen for about two seconds per run, and moving the mouse over the menu or

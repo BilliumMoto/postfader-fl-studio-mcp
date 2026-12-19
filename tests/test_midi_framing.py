@@ -598,7 +598,7 @@ class ClientFramingTests(unittest.TestCase):
 
     def test_client_and_bridge_connect_without_a_timed_hello(self):
         """Tested feature: a client finds a bridge that sends nothing until asked, and the bridge stays silent otherwise, so FL's Debug log doesn't fill.
-        Check: idle the bridge for 500 ticks and see no message; then let the client look for it, passing what each side sends to the other.
+        Check: idle the bridge for 500 ticks and see no message; then let the client look for it, passing what each side sends to the other. A second request before the answer went out adds no second answer.
         Mocks: in-memory MIDI ports in place of the loopback port and FL's MIDI output.
         Test would be deprecated if: the bridge announces itself on a timer again.
         """
@@ -608,6 +608,12 @@ class ClientFramingTests(unittest.TestCase):
             for _ in range(500):
                 fl_side.flush()
             self.assertEqual(sent, [])
+            fl_side.feed(bytes(bridge_client.HELLO_REQUEST_FRAME))
+            waiting = len(fl_side.outbox)
+            fl_side.feed(bytes(bridge_client.HELLO_REQUEST_FRAME))
+            self.assertEqual(len(fl_side.outbox), waiting)
+            fl_side.flush()
+            sent.clear()
 
             class Loopback:
                 def send_message(self, message):

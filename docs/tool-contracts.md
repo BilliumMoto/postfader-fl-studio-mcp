@@ -741,30 +741,32 @@ Playlist selection. See Image-Line's [command-line export documentation](https:/
 Each entry in `runs` names a `run_id`, the target, what the title of the
 script's dialog must start with (`keep_title`), and who accepts the dialog:
 the server (`auto`), the user within 60 seconds (`user`), or nobody (`never`).
-With `confirm=true` the script runs once more afterwards and is cancelled, so
-its title shows the notes FL Studio stored. The titles are saved as
-`<run_id>.run.txt` and `<run_id>.confirm.txt` in the configured folder, for the
-script's own tool to read; the result holds only the part before the first `|`.
-`<run_id>.run.txt` is created empty when the script is started. It stays empty
-when no title could be read from the right channel, and then the edit may be
-there only if `stopped_because` says so.
+With `confirm=true`, which every run but `never` needs, the script runs once
+more afterwards, told to edit nothing, so its title shows the notes FL Studio
+stored. The titles are saved as `<run_id>.run.txt` and `<run_id>.confirm.txt`
+in the configured folder, for the script's own tool to read; the result holds
+only the part before the first `|`. `<run_id>.run.txt` is created empty when the
+script is started, and stays empty when no title could be read from the right
+channel.
 
-Each `run_id` starts the script for one edit only; a call that names a used one
-is refused. The call stops at the first run that doesn't go as asked, and the
-later ones are `not_run`, so their IDs are still unused. `stopped_because` says
-why. Read the channel before trying again: an edit without a confirming run may
-or may not be there.
+The result says what the server did and saw, not whether an edit was made. The
+user can click a dialog before the server's key reaches it, and nothing shows
+which of the two closed it. Compare the two saved titles instead.
 
 | `outcome` | Meaning |
 | --- | --- |
-| `accepted`, `cancelled` | The server closed the dialog, as `accept` said. |
-| `closed_by_user` | The dialog closed without the server's key, such as by the user accepting or cancelling it; only the confirming run shows which. |
-| `user_timeout` | With `accept="user"`, nobody clicked within 60 seconds; the server cancelled it. |
-| `unexpected_title` | The script's title didn't start with `keep_title`, such as a refusal; cancelled, unless `stopped_because` says the dialog closed without the server's key. |
-| `target_changed` | Another channel or pattern was selected during the run; cancelled, with the same exception. |
-| `no_dialog`, `other_window`, `dialog_stuck` | The dialog wasn't seen, FL Studio opened something else, or the dialog didn't close. Look at FL Studio. |
-| `failed` | The run couldn't be started or FL Studio stopped answering. |
+| `finished` | The dialog had the expected title and closed. |
+| `stopped` | The run didn't get that far. |
 | `not_run` | An earlier run stopped the call. |
+
+Each `run_id` starts the script for one edit only; a call that names a used one
+is refused. The call stops at the first problem, with the reason in
+`stopped_because`: an unexpected title, such as the script's refusal; another
+channel or pattern selected; no click within 60 seconds; a dialog that doesn't
+open or close; or a message or another script's dialog in FL Studio, which it
+leaves for the user to close. Later runs are `not_run`, so their IDs are still
+unused. Read the channel before trying an edit without a confirming run again:
+it may or may not be there.
 
 FL Studio script commands: `piano_roll.state` (read), and, with write mode on,
 `piano_roll.open`, `piano_roll.highlight_script`, `piano_roll.close_menu` and
