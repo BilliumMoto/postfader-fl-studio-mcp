@@ -745,8 +745,8 @@ With `confirm=true`, which every run but `never` needs, the script runs once
 more afterwards, told to edit nothing, so its title shows the notes FL Studio
 stored. The titles are saved as `<run_id>.run.txt` and `<run_id>.confirm.txt`
 in the configured folder, for the script's own tool to read; the result holds
-only the part before the first `|`. `<run_id>.run.txt` is created empty when the
-script is started, and stays empty when no title could be read from the right
+only the part before the first `|`. `<run_id>.run.txt` is created empty just
+before the script is started, and stays empty when no title could be read from the right
 channel.
 
 The result says what the server did and saw, not whether an edit was made. The

@@ -907,7 +907,12 @@ class _MidiTransport:
                     raise
                 return True
             if time.monotonic() >= next_request:
-                self.midi_out.send_message(list(HELLO_REQUEST_FRAME))
+                try:
+                    self.midi_out.send_message(list(HELLO_REQUEST_FRAME))
+                except Exception:
+                    # Otherwise every later call would reuse the dead ports.
+                    self.close()
+                    raise
                 next_request = time.monotonic() + HELLO_REQUEST_INTERVAL_SECONDS
             time.sleep(0.01)
         self.close()

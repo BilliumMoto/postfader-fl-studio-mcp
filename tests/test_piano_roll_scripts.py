@@ -188,16 +188,12 @@ class PianoRollTest(unittest.TestCase):
             "run_id": IDS[number], "pattern": pattern, "channel": channel, "accept": accept,
             "keep_title": "%s %s ok |" % (SCRIPT, IDS[number]), "confirm": accept != "never", **fields})
 
-    def user_closes(self, number, accept, confirming=False):
+    def user_closes(self, number, accept):
         """The user closes the dialog of one run before the server does."""
-        seen = []
-
         def on_call(command):
             if command == "piano_roll.state" and self.studio.dialogs() and self.studio.run_id == IDS[number]:
-                seen.append(self.studio.dialogs()[0])
-                if len(set(seen)) == (2 if confirming else 1):
-                    self.studio.close_dialog(seen[-1], accept)
-                    self.studio.on_call = lambda command: None
+                self.studio.close_dialog(self.studio.dialogs()[0], accept)
+                self.studio.on_call = lambda command: None
         self.studio.on_call = on_call
 
     def execute(self, *runs, name=SCRIPT):
@@ -818,9 +814,62 @@ class StopTest(PianoRollTest):
         self.assertIn("selected as the dialog closed; the confirming run: ", report.stopped_because)
 
     def test_title_that_is_not_text(self):
-        """Check: a title holding half of a character pair; the runs still end with a report."""
+        """Check: a title holding half of a character pair, before and after its first |; the runs
+        still end with a report that can be sent as JSON."""
         self.studio.make_title = lambda run_id: "%s %s ok |\ud800" % (SCRIPT, run_id)
         self.assertTrue(self.execute(self.run_for()).completed)
+        self.studio.make_title = lambda run_id: "%s %s ok \ud800|" % (SCRIPT, run_id)
+        report = self.execute(self.run_for(1, keep_title=SCRIPT))
+        self.assertTrue(report.completed)
+        self.assertIn(IDS[1], report.model_dump_json())
+
+    def test_script_not_in_the_menu(self):
+        """Check: the script is missing from FL's menu. The report names it and speaks of no edit,
+        and once the script is there, the same run works."""
+        _state.PIANO_ROLL_MENU.remove(SCRIPT)
+        report = self.execute(self.run_for())
+        self.assertEqual(report.stopped_because, "the Piano Roll menu has no script named 'edit_notes'")
+        _state.PIANO_ROLL_MENU.append(SCRIPT)
+        self.assertTrue(self.execute(self.run_for()).completed)
+
+    def test_unexpected_error(self):
+        """Check: an error the runner doesn't expect, with the dialog open, comes through, and the
+        dialog is cancelled."""
+        title, reads = self.studio.title, []
+
+        def fail_second(window):
+            reads.append(window)
+            if len(reads) == 2:
+                raise ValueError("unexpected")
+            return title(window)
+        self.studio.title = fail_second
+        with self.assertRaisesRegex(ValueError, "unexpected"):
+            self.execute(self.run_for())
+        self.assertEqual((self.studio.dialogs(), self.studio.notes), ([], {}))
+
+    def test_run_started_by_another_server_meanwhile(self):
+        """Check: another server uses the ID after this call checked it; the script isn't started."""
+        self.studio.on_call = lambda command: command == "piano_roll.open" and (
+            (self.folder / (IDS[0] + prs.RUN_SUFFIX)).touch())
+        report = self.execute(self.run_for())
+        self.assertIn("FileExistsError", report.stopped_because)
+        self.assertEqual(self.studio.keys, [])
+
+    def test_dialog_handle_used_again(self):
+        """Check: each dialog has the same handle and shows its title only after a moment; the second
+        one isn't taken for the first, left open."""
+        def open_dialog():
+            self.studio.windows[500], self.studio.titles[500] = prs.SCRIPT_DIALOG, ""
+            self.studio.target = (_state.CURRENT_PATTERN, _state.PIANO_ROLL_CHANNEL)
+            shows_at = self.studio.now + prs.STRANGER_SECONDS * 0.8
+
+            def tick():
+                if self.studio.now >= shows_at:
+                    self.studio.titles[500] = self.studio.make_title(self.studio.run_id)
+            self.studio.on_tick = tick
+        self.studio.open_dialog = open_dialog
+        report = self.execute(self.run_for(0), self.run_for(1, channel=2))
+        self.assertTrue(report.completed, report)
 
     def test_channel_changed_since_it_was_listed(self):
         """Check: a fingerprint from before the channel was renamed stops the run; the one
@@ -922,6 +971,12 @@ class RefusalTest(PianoRollTest):
                 self.execute(runs[number])
         self.assertEqual(self.studio.notes, {(2, 1): [IDS[0]]})
         self.assertTrue(self.execute(runs[2], self.run_for(3)).completed)
+
+    def test_true_is_not_a_number(self):
+        """Check: true as a channel or pattern is refused, not taken for 1."""
+        for field in ("channel", "pattern"):
+            with self.subTest(field), self.assertRaisesRegex(ValueError, "valid integer"):
+                self.run_for(**{field: True})
 
     def test_edit_needs_a_confirming_run(self):
         """Check: a run that may be accepted is refused without confirm, since nothing would show

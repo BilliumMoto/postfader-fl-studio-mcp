@@ -42,7 +42,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, StrictInt, model_validator
 
 from .bridge_client import BridgeCommandError, BridgeError, get_client
 from .verified_writer import VerifiedWriter
@@ -86,6 +86,10 @@ class _Stop(Exception):
     """Ends a call after a run that did not go as the caller said."""
 
 
+class _NotStarted(_Stop):
+    """The script wasn't in the menu, so nothing was highlighted or could be picked."""
+
+
 class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, allow_inf_nan=False)
 
@@ -95,8 +99,8 @@ class PianoRollRun(_Model):
         pattern=RUN_ID_PATTERN,
         description="The ID the script's dialog title must hold. Each ID starts the script for one edit only.",
     )
-    pattern: int = Field(ge=1, description="Pattern number.")
-    channel: int = Field(ge=0, description="Global Channel Rack index from channel_list.")
+    pattern: StrictInt = Field(ge=1, description="Pattern number.")
+    channel: StrictInt = Field(ge=0, description="Global Channel Rack index from channel_list.")
     channel_fingerprint: str | None = Field(
         default=None,
         pattern=r"^[0-9a-f]{64}$",
@@ -339,6 +343,8 @@ class PianoRollScriptRunner:
             title = self.windows.title(window)
             if self.expected_id is not None and self.expected_id in (title or "")[:TITLE_START_LENGTH]:
                 self.dialog, self.expected_id = window, None
+                # FL Studio may give a later dialog the same handle.
+                self.strangers.pop(window, None)
                 continue
             # One that is still opening may not have its title yet, and while FL Studio is
             # busy the title can't be read.
@@ -406,7 +412,14 @@ class PianoRollScriptRunner:
                 raise _Stop("the title of the script's dialog couldn't be read")
             if not self._on_target(run):
                 raise _Stop("another channel or pattern was selected during the run")
+            # Half of a character pair can't be written or sent as UTF-8, and must not stop the report.
+            title = title.encode("utf-8", "replace").decode("utf-8")
             self._save(run, suffix, title)
+        except _NotStarted:
+            self.expected_id = None
+            if suffix == RUN_SUFFIX:
+                (self.folder / (run.run_id + suffix)).unlink(missing_ok=True)
+            raise
         except (_Stop, BridgeError, OSError) as error:
             raise _Stop(_describe(error) + self._abandon()) from error
         except BaseException:
@@ -441,7 +454,12 @@ class PianoRollScriptRunner:
         """Post Enter to the menu. From then on the script may start, so return and let
         the caller wait for its dialog, however the menu behaves."""
 
-        self._call("piano_roll.highlight_script", name=self.script_name, session_fingerprint=self.session)
+        try:
+            self._call("piano_roll.highlight_script", name=self.script_name, session_fingerprint=self.session)
+        except BridgeCommandError as error:
+            if "menu has no script named" not in str(error):
+                raise  # Such as a menu that closed early, where the user may have picked something.
+            raise _NotStarted("the Piano Roll menu has no script named %r" % self.script_name) from error
         posted = closed = False
         try:
             # FL Studio 26.2.1 shows two menu windows, and only one takes the key.
@@ -517,8 +535,7 @@ class PianoRollScriptRunner:
         self._state()
 
     def _save(self, run: PianoRollRun, suffix: str, title: str) -> None:
-        # Half of a character pair can't be written as UTF-8, and must not stop the report.
-        (self.folder / (run.run_id + suffix)).write_text(title, encoding="utf-8", errors="replace")
+        (self.folder / (run.run_id + suffix)).write_text(title, encoding="utf-8")
 
     # -- the call --------------------------------------------------------
 

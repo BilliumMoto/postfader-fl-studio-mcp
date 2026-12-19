@@ -150,7 +150,7 @@ already have, on Windows, once you name them in the MCP server's environment:
 | Variable | Value |
 |---|---|
 | `FL_PIANO_ROLL_SCRIPTS` | The scripts' names as FL Studio's Piano Roll menu shows them, separated by `;`. |
-| `FL_PIANO_ROLL_FOLDER` | The full path of an existing folder for the script's requests and results. |
+| `FL_PIANO_ROLL_FOLDER` | The full path of an existing folder for the script's requests and results. The script must add it to `sys.path` unless FL Studio's Piano Roll Python already imports from it. |
 
 The desktop bundle (`manifest.json`) has no setting for them, so this needs a
 client whose configuration you edit yourself.
