@@ -88,6 +88,11 @@ ALIVE_MAX_AGE = 15.0
 SYSEX_ID = 0x7D
 TAG_REQUEST = 0x01
 TAG_RESPONSE = 0x02
+# Asks the bridge for its hello message. Bridges from before this tag existed
+# ignore it and send the hello about once a second.
+TAG_HELLO_REQUEST = 0x03
+HELLO_REQUEST_FRAME = (0xF0, SYSEX_ID, TAG_HELLO_REQUEST, 0, 0, 0, 0, 0, 1, 0xF7)
+HELLO_REQUEST_INTERVAL_SECONDS = 0.5
 # The command/result protocol remains version 2.  MIDI framing has an
 # independent version because v0.13 added response correlation and reduced the
 # payload size for WinMM; calling that unchanged protocol 2 made a stale v0.12
@@ -145,7 +150,7 @@ MAX_SYSEX_HELLO_PARTS = (
 ) // SYSEX_CHUNK
 MIDI_INPUT_QUEUE_SIZE = MAX_SYSEX_RESPONSE_PARTS + MAX_SYSEX_HELLO_PARTS + 32
 MAX_SYSEX_FRAME_BYTES = MIDI_WIRE_FRAME_BYTES[MIDI_WIRE_PROTOCOL_VERSION]
-MAX_SYSEX_PARTIAL_MESSAGES = 2  # one heartbeat plus one serialized request
+MAX_SYSEX_PARTIAL_MESSAGES = 2  # one hello plus one serialized request
 MAX_SYSEX_PARTIAL_BYTES = MAX_SYSEX_RESPONSE_WIRE_BYTES
 SYSEX_PARTIAL_TTL_SECONDS = 10.0
 MIDI_RESPONSE_HARD_TIMEOUT_MULTIPLIER = 5.0
@@ -177,6 +182,7 @@ IDEMPOTENT_READ_COMMANDS = frozenset({
     "patterns.list",
     "patterns.find_empty",
     "playlist.list",
+    "piano_roll.state",
 })
 MAX_IDEMPOTENT_READ_RECONNECTS = 1
 RECONNECT_DELAY_SECONDS = 0.05
@@ -886,10 +892,11 @@ class _MidiTransport:
         )
 
     def available(self) -> bool:
-        """Wait briefly for the bridge's heartbeat."""
+        """Ask the bridge for its hello message and wait briefly for it."""
         if not self._open():
             return False
         deadline = time.monotonic() + 2.5
+        next_request = 0.0
         while time.monotonic() < deadline:
             self._drain()
             if self.hello_seen:
@@ -899,6 +906,9 @@ class _MidiTransport:
                     self.close()
                     raise
                 return True
+            if time.monotonic() >= next_request:
+                self.midi_out.send_message(list(HELLO_REQUEST_FRAME))
+                next_request = time.monotonic() + HELLO_REQUEST_INTERVAL_SECONDS
             time.sleep(0.01)
         self.close()
         return False

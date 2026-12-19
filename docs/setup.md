@@ -1,6 +1,6 @@
 # Setup and usage
 
-> **Fork note.** This fork of PostFader removes Piano Roll scripting, plug-in preset selection, and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 80 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
+> **Fork note.** This fork of PostFader replaces upstream's Piano Roll scripting with a tool that runs Piano Roll scripts you allow, and removes plug-in preset selection and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 82 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
 
 PostFader's guided `postfader setup` command connects the package, bridge,
 existing virtual MIDI endpoint, generated client configuration, and doctor in
@@ -142,11 +142,34 @@ both input and output inventories. It never guesses among partial or ambiguous
 matches. The runtime matcher also fails bounded and deterministic before any
 ownership lock or endpoint open.
 
-### Piano Roll scripting (removed in this fork)
+### Piano Roll scripts
 
-This fork of PostFader removed Piano Roll scripting. It writes no Postfader
-Apply script, never sends FL Studio the Piano Roll run-script shortcut, and has
-no tool that reads or writes Piano Roll notes. See [FORK.md](../FORK.md).
+This fork writes no Piano Roll scripts. `piano_roll_run_script` runs ones you
+already have, on Windows, once you name them in the MCP server's environment:
+
+| Variable | Value |
+|---|---|
+| `FL_PIANO_ROLL_SCRIPTS` | The scripts' names as FL Studio's Piano Roll menu shows them, separated by `;`. |
+| `FL_PIANO_ROLL_FOLDER` | The full path of an existing folder for the script's requests and results. |
+
+For each channel and pattern, the server opens that Piano Roll, writes
+`current_run.py` (one line, `RUN_ID = "..."`) to the folder, and chooses the
+script from the Piano Roll menu. The script must:
+
+- read `RUN_ID` from `current_run.py` when FL Studio loads it, and find what to
+  do under that ID. FL Studio's Piano Roll Python can't open files but can
+  import modules, so requests can be Python modules too;
+- open a `ScriptDialog` whose title holds that ID in its first 160 characters.
+  The title is the script's only way to report back, and it can be long: a
+  title of 28,560 characters arrived whole in FL Studio 26.2.1;
+- make its edits in `apply`, so cancelling the dialog undoes them.
+
+This is a limit of FL Studio: while a call runs, a menu and a small dialog show
+on screen for about two seconds per run, and moving the mouse over the menu or
+clicking in FL Studio can stop it. Tell the user before each call. FL Studio
+doesn't need to be in front, and the server sends no mouse or keyboard input:
+it posts Enter or Escape to FL Studio's own menu and dialog windows. Every run,
+also a cancelled one, adds an entry to FL Studio's undo history.
 
 ### Armed-ready creation fixtures
 
@@ -532,6 +555,7 @@ acceptance remains pending. See the [contracts](tool-contracts.md) and
 | `FL_BRIDGE_ENABLE_WRITES` | Legacy FL-process startup opt-in. Ordinary clients use the session-only `session_set_write_mode` tool instead. |
 | `FL_BRIDGE_SANDBOXED` | `1` forbids native MIDI enumeration/open and live handshake. |
 | `FL_BRIDGE_TIMEOUT` | Bridge response timeout in seconds. |
+| `FL_PIANO_ROLL_SCRIPTS`, `FL_PIANO_ROLL_FOLDER` | Which Piano Roll scripts the server may start, and their folder. See [Piano Roll scripts](#piano-roll-scripts). |
 | `POSTFADER_PRODUCTION_RUN_PATH` | Optional local SQLite journal path; defaults to `Settings/PostFader/production-runs-v1.sqlite3` under FL user data. |
 | `POSTFADER_FL_STUDIO_PATH` | Optional absolute FL `.app` bundle (macOS) or `.exe` (Windows) for saved-project rendering. |
 | `POSTFADER_CREATION_REVIEW_PATH` | Optional absolute override for the schema-versioned Creation Review session store. Persistence is opt-in. |

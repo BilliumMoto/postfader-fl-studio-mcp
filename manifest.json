@@ -358,6 +358,14 @@
       "description": "Write a Review Session's delivery manifest to new JSON or Markdown files."
     },
     {
+      "name": "piano_roll_get_target",
+      "description": "Read the selected channels and pattern and whether a Piano Roll is visible."
+    },
+    {
+      "name": "piano_roll_run_script",
+      "description": "Run one of the user's own Piano Roll scripts on one or more channels."
+    },
+    {
       "name": "render_start_job",
       "description": "Render a saved .flp to a WAV with FL's command-line exporter, as a background job."
     },

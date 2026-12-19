@@ -601,6 +601,8 @@ def check_lean_writes(c):
               "channel.set_identity", "channel.route_to_mixer",
               "sequencer.set", "channel.trigger_note",
               "channels.rerollLoopStarterLoop",
+              "piano_roll.open", "piano_roll.highlight_script",
+              "piano_roll.close_menu", "piano_roll.restore_view",
           })
     check("the write surface is exactly the published set",
           w.LEAN_WRITE_COMMANDS == published_writes,

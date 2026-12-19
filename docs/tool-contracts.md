@@ -1,8 +1,8 @@
 # Tool and command reference
 
-> **Fork note.** This fork of PostFader removes Piano Roll scripting, plug-in preset selection, and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 80 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
+> **Fork note.** This fork of PostFader replaces upstream's Piano Roll scripting with a tool that runs Piano Roll scripts you allow, and removes plug-in preset selection and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 82 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
 
-This fork of PostFader V12 (12.0.3+fork.1) exposes 80 MCP tools and 8 MCP
+This fork of PostFader V12 (12.0.3+fork.1) exposes 82 MCP tools and 8 MCP
 resources; the
 [tool reference](tools.md) lists them by task, and the
 [V12 release notes](releases/v12.0.0.md) map every earlier tool name to its
@@ -731,7 +731,31 @@ retained terminal records. `POSTFADER_FL_STUDIO_PATH` or the request's
 settings; the tool does not promise sample rate, bit depth, stems or a live
 Playlist selection. See Image-Line's [command-line export documentation](https://www.image-line.com/fl-studio-learning/fl-studio-online-manual/html/fformats_save_export.htm).
 
-### Piano Roll bridge
+### Piano Roll scripts (this fork)
+
+| Tool | Purpose |
+| --- | --- |
+| `piano_roll_get_target` | Read the selected channels, the current pattern, and whether a Piano Roll is visible. |
+| `piano_roll_run_script` | Run one Piano Roll script the server's configuration allows, once per channel and pattern. Requires write mode. Windows only. |
+
+Each entry in `runs` names a `run_id`, the target, what the title of the
+script's dialog must start with (`keep_title`), and who accepts the dialog:
+the server (`auto`), the user within 60 seconds (`user`), or nobody (`never`).
+With `confirm=true` the script runs once more afterwards and is cancelled, so
+its title shows the notes FL Studio stored. The titles are saved as
+`<run_id>.run.txt` and `<run_id>.confirm.txt` in the configured folder, for the
+script's own tool to read; the result holds only the part before the first `|`.
+
+The call stops at the first run that doesn't go as asked, and the later ones
+are `not_run`. `stopped_because` says why. Read the channel before trying
+again: an accepted edit without a confirming run may or may not be there.
+
+FL Studio script commands: `piano_roll.state` (read), and, with write mode on,
+`piano_roll.open`, `piano_roll.highlight_script`, `piano_roll.close_menu` and
+`piano_roll.restore_view`. See [the setup guide](setup.md#piano-roll-scripts)
+for what a script must do.
+
+### Piano Roll bridge (upstream only)
 
 `piano_roll_read_notes` returns a bounded page of existing notes with raw ticks,
 PPQ, beat timing, pitch, velocity, pan, release, color, pitch offset, slide,

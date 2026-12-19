@@ -1,6 +1,6 @@
 # FL Studio constraints
 
-> **Fork note.** This fork of PostFader removes Piano Roll scripting, plug-in preset selection, and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 80 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
+> **Fork note.** This fork of PostFader replaces upstream's Piano Roll scripting with a tool that runs Piano Roll scripts you allow, and removes plug-in preset selection and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 82 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
 
 These FL Studio 2026 MIDI-scripting behaviors determine what FL Studio MCP
 Bridge can safely expose. They are runtime constraints, not musical policy.
@@ -265,8 +265,22 @@ state only; it does not save the open project or capture unsaved changes.
 
 FL's controller scripting API can select a global channel and pattern and show
 the Piano Roll, but it cannot enumerate or edit the score. FL exposes those
-notes to a separate `.pyscript` runtime instead. PostFader therefore installs a
-small user-run bootstrap and atomically replaces one generated **Postfader
+notes to a separate `.pyscript` runtime instead. This fork runs the user's own
+scripts in it; the rest of this section describes upstream.
+
+What the fork relies on, measured in FL Studio 26.2.1 (build 5875):
+
+- Selecting another channel doesn't change which channel an open Piano Roll
+  shows, though selecting another pattern does. No API says which channel it
+  shows, so the fork opens the target again before every run.
+- `ui.enter()` and the transport's Enter don't choose a menu item while FL
+  Studio is in the background. An Enter posted to the menu's window does.
+- A script sees only the selected notes while any note is selected.
+- FL Studio won't open a Piano Roll while a script's dialog is open.
+- Scripts share one set of globals, so a script can find functions an earlier
+  one defined.
+
+Upstream PostFader installs a small user-run bootstrap and atomically replaces one generated **Postfader
 Apply** script for each requested inspection, write, or transform.
 
 The controller bridge verifies the intended channel, pattern, and Piano Roll

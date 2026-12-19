@@ -209,7 +209,7 @@ def _piano_roll_readiness(operations: Sequence[object]) -> PianoRollReadiness:
             warnings=(f"Piano Roll setup could not be inspected: {exc}",),
         )
     if status.removed:
-        # This fork removed Piano Roll scripting: no setup step can arm it, so
+        # This fork removed upstream's Piano Roll scripting: no setup step can arm it, so
         # report the removal instead of a manual action. Readiness evaluation
         # still blocks a plan that needs it, because nothing here is armed or
         # supported.

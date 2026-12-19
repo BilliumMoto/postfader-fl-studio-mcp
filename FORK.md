@@ -5,10 +5,11 @@ This repository is a fork of
 FL Studio MCP server under the Apache License 2.0. Its version is
 `12.0.3+fork.1`.
 
-This fork removes Piano Roll script generation, plug-in preset selection, and
-the TCP and file transports, so the live bridge between the server and
+This fork replaces upstream's Piano Roll script generation with a tool that
+runs Piano Roll scripts the user allows. It removes plug-in preset selection
+and the TCP and file transports, so the live bridge between the server and
 FL Studio uses only MIDI. Everything else is unchanged except the refusals and
-other changes listed below. The fork has 80 tools; upstream 12.0.3 has 85.
+other changes listed below. The fork has 82 tools; upstream 12.0.3 has 85.
 
 The fork is not published to PyPI or the MCP Registry. `server.json` keeps
 upstream's registry name only because the package tests require that file to
@@ -16,7 +17,25 @@ agree with the package version.
 
 ## What changed
 
-### Piano Roll scripting removed
+### Running the user's Piano Roll scripts added
+
+- `piano_roll_run_script` and `piano_roll_get_target`
+  (`fl_studio_mcp/piano_roll_scripts.py`). The server's environment names the
+  scripts it may start and the folder it shares with them. See
+  [Piano Roll scripts](docs/setup.md#piano-roll-scripts). Windows only.
+- The FL Studio script has five new commands, `piano_roll.state`,
+  `piano_roll.open`, `piano_roll.highlight_script`, `piano_roll.close_menu`
+  and `piano_roll.restore_view`. All but the first need write mode. It closes a
+  menu it opened after three seconds if nobody chose from it.
+
+### Quieter bridge
+
+- The FL Studio script no longer announces itself about once a second, which
+  filled FL Studio's Debug log. The client asks for that message when it
+  connects. A client from before this change can't find the new FL Studio
+  script, so update both together; the new client still finds an older script.
+
+### Piano Roll script generation removed
 
 - The tools `piano_roll_setup`, `piano_roll_read_notes`,
   `piano_roll_write_notes` and `piano_roll_transform_notes` are gone, and so is
@@ -27,7 +46,7 @@ agree with the package version.
   (`fl_studio_mcp/fork_removals.py`). The code that sent the shortcut is
   deleted.
 - The Piano Roll status that creation readiness and Production Runs read
-  reports Piano Roll scripting as removed.
+  reports upstream's Piano Roll scripting as removed.
 - The FL Studio script no longer accepts `creative.prepare_piano_roll` or
   `creative.piano_roll_target`, and its `ping` reply no longer advertises
   `piano_roll_navigation`.
@@ -137,7 +156,8 @@ shortcut, were deleted.
 
 1. Fetch the upstream remote and merge the release tag.
 2. Resolve conflicts so that each change above still holds. Search the merged
-   tree for `piano_roll`, `select_preset`, `prepare_piano_roll`,
+   tree for `piano_roll` (the fork's own tools and commands are the ones listed
+   above), `select_preset`, `prepare_piano_roll`,
    `_SocketTransport`, `_TcpTransport` and `_FileTransport`, and check that no
    new tool, FL Studio script command, run operation or transport reaches a
    removed feature. Add any new run operation that does to

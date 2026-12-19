@@ -1,0 +1,646 @@
+#!/usr/bin/env python3
+"""Tests for running the user's Piano Roll scripts (fl_studio_mcp/piano_roll_scripts.py).
+
+`FakeStudio` joins the real server module to the real FL Studio script: calls go
+through that script's own dispatch, over the fake FL modules in tests/fakefl. It
+adds FL's windows and a Piano Roll script that opens a dialog.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import tempfile
+import types
+import unittest
+from pathlib import Path
+from unittest import mock
+
+
+HERE = os.path.dirname(os.path.abspath(__file__))
+ROOT = os.path.dirname(HERE)
+sys.path.insert(0, os.path.join(HERE, "fakefl"))
+sys.path.insert(0, os.path.join(ROOT, "fl_studio_mcp", "_bridge"))
+sys.path.insert(0, ROOT)
+os.environ.pop("FL_BRIDGE_ENABLE_WRITES", None)
+
+import _state  # noqa: E402
+import device_UniversalBridge as bridge  # noqa: E402
+import midi  # noqa: E402
+import ui  # noqa: E402
+
+from fl_studio_mcp import mcp_server  # noqa: E402
+from fl_studio_mcp import piano_roll_scripts as prs  # noqa: E402
+from fl_studio_mcp.bridge_client import BridgeCommandError, BridgeError  # noqa: E402
+
+SCRIPT = "edit_notes"
+IDS = ["%016x" % n for n in range(1, 30)]
+MENU_HANDLE = 100
+
+
+class FakeStudio:
+    """FL Studio with one Piano Roll script. Also the server's bridge client and Windows API."""
+
+    transport = "midi"
+
+    def __init__(self, folder: Path):
+        _state.reset()
+        _state.PIANO_ROLL_MENU = ["Open...", SCRIPT, "Quantize"]
+        bridge._jobs[:] = []
+        bridge._piano_roll_menu_since = None
+        bridge._project_loading = False
+        bridge.LEAN_WRITES_ENABLED = True
+        self.pid = int(bridge.SESSION_FINGERPRINT[:16], 16)
+        self.folder = folder
+        self.now = 1000.0
+        self.windows = {1: prs.MAIN_WINDOW}
+        self.titles = {}
+        self.keys = []          # (window class, key) in order.
+        self.notes = {}         # (pattern, channel) -> the runs whose edits stayed.
+        self.calls = []
+        self.run_id = None
+        self.opens_at = None
+        # What a test can change.
+        self.make_title = lambda run_id: "%s %s ok |rest" % (SCRIPT, run_id)
+        self.on_call = lambda command: None
+        self.on_tick = lambda: None
+        self.dialog_closes = True
+        self.dialog_delay = 0.0
+
+    # -- the bridge client
+
+    def call(self, command, **arguments):
+        self.calls.append(command)
+        self.on_call(command)
+        answer = bridge._dispatch({"id": 1, "cmd": command, "args": arguments})
+        if isinstance(answer, bridge._Job):
+            bridge._jobs[:] = [answer]
+            sent = []
+            with mock.patch.object(bridge, "_transport", types.SimpleNamespace(
+                    alive=lambda handle: True, respond=lambda handle, value: sent.append(value))):
+                while not sent:
+                    bridge._advance_jobs()
+            answer = sent[0]
+        if not answer["ok"]:
+            raise BridgeCommandError(answer["error"])
+        return answer["result"]
+
+    # -- the clock
+
+    def clock(self):
+        return self.now
+
+    def sleep(self, seconds):
+        self.now += seconds
+        self.on_tick()
+        if self.opens_at is not None and self.now >= self.opens_at:
+            self.opens_at = None
+            self.open_dialog()
+
+    # -- Windows
+
+    def visible(self, pid):
+        assert pid == self.pid
+        found = dict(self.windows)
+        if ui.isInPopupMenu():
+            found[MENU_HANDLE] = prs.MENU_WINDOW
+        return found
+
+    def title(self, window):
+        return self.titles.get(window, "")
+
+    def is_open(self, window):
+        return window in self.visible(self.pid)
+
+    def post_key(self, window, key):
+        name = self.visible(self.pid)[window]
+        self.keys.append((name, key))
+        if name == prs.MENU_WINDOW:
+            chosen = _state.PIANO_ROLL_MENU[_state.MENU_POSITION]
+            ui.closeActivePopupMenu()
+            if chosen == SCRIPT:
+                # A Piano Roll script reads its files when it starts.
+                self.run_id = (self.folder / prs.MARKER_NAME).read_text().split('"')[1]
+                if self.dialog_delay:
+                    self.opens_at = self.now + self.dialog_delay
+                else:
+                    self.open_dialog()
+        elif self.dialog_closes:
+            self.close_dialog(window, accept=key == "enter")
+
+    def open_dialog(self):
+        window = 200 + len(self.titles)
+        self.windows[window] = prs.SCRIPT_DIALOG
+        self.titles[window] = self.make_title(self.run_id)
+        self.target = (_state.CURRENT_PATTERN, _state.PIANO_ROLL_CHANNEL)
+
+    def close_dialog(self, window, accept):
+        del self.windows[window]
+        if accept:
+            self.notes.setdefault(self.target, []).append(self.run_id)
+
+    def dialogs(self):
+        return [window for window, name in self.windows.items() if name == prs.SCRIPT_DIALOG]
+
+
+def select_only(*indices):
+    for number, channel in enumerate(_state.CHANNELS):
+        channel.selected = number in indices
+
+
+class PianoRollTest(unittest.TestCase):
+    def setUp(self):
+        scratch = tempfile.TemporaryDirectory()
+        self.addCleanup(scratch.cleanup)
+        self.folder = Path(scratch.name)
+        environment = mock.patch.dict(os.environ, {
+            prs.SCRIPTS_SETTING: "other; %s" % SCRIPT, prs.FOLDER_SETTING: str(self.folder)})
+        environment.start()
+        self.addCleanup(environment.stop)
+        self.addCleanup(setattr, bridge, "LEAN_WRITES_ENABLED", False)
+        self.studio = FakeStudio(self.folder)
+
+    def run_for(self, number=0, channel=1, pattern=2, accept="auto", **fields):
+        return prs.PianoRollRun(**{
+            "run_id": IDS[number], "pattern": pattern, "channel": channel, "accept": accept,
+            "keep_title": "%s %s ok |" % (SCRIPT, IDS[number]), "confirm": accept != "never", **fields})
+
+    def execute(self, *runs, name=SCRIPT):
+        def writable(_):
+            return types.SimpleNamespace(session_fingerprint=bridge.SESSION_FINGERPRINT)
+
+        return prs.PianoRollScriptRunner(
+            name, list(runs), client=self.studio, windows=self.studio, require_writable=writable,
+            clock=self.studio.clock, sleep=self.studio.sleep).execute()
+
+    def outcomes(self, report):
+        return [run.outcome for run in report.runs]
+
+
+class RunTest(PianoRollTest):
+    """Tested feature: one call runs the allowed script once per target and confirms each edit.
+    Check: call the runner and compare its report, the targets the script's edits stayed in,
+        the saved titles and the keys sent.
+    Mocks: FakeStudio: the fake FL modules, FL's windows and the Piano Roll script.
+    Test would be deprecated if: the server no longer starts Piano Roll scripts.
+    """
+
+    def test_several_targets_each_confirmed_and_view_restored(self):
+        """Check: three targets, the last one in another pattern, with two channels selected and
+        the Piano Roll hidden before the call; both come back afterwards."""
+        select_only(0, 2)
+        report = self.execute(
+            self.run_for(0, channel=1), self.run_for(1, channel=2), self.run_for(2, channel=1, pattern=3))
+        self.assertTrue(report.completed, report)
+        self.assertEqual(self.outcomes(report), ["accepted"] * 3)
+        self.assertTrue(all(run.confirming_run for run in report.runs))
+        self.assertEqual(self.studio.notes, {(2, 1): [IDS[0]], (2, 2): [IDS[1]], (3, 1): [IDS[2]]})
+        self.assertEqual(report.runs[0].title_start, "%s %s ok" % (SCRIPT, IDS[0]))
+        for number in range(3):
+            for suffix in (prs.RUN_SUFFIX, prs.CONFIRM_SUFFIX):
+                saved = (self.folder / (IDS[number] + suffix)).read_text(encoding="utf-8")
+                self.assertEqual(saved, "%s %s ok |rest" % (SCRIPT, IDS[number]))
+        self.assertTrue(report.view_restored)
+        self.assertEqual([c.selected for c in _state.CHANNELS], [True, False, True])
+        self.assertEqual(_state.CURRENT_PATTERN, 1)
+        self.assertNotIn(midi.widPianoRoll, _state.VISIBLE_WINDOWS)
+        self.assertFalse((self.folder / prs.MARKER_NAME).exists())
+
+    def test_opens_the_target_even_when_it_is_already_selected(self):
+        """Check: the target channel is selected but the open Piano Roll shows another one, as
+        FL allows; the edit still lands in the target."""
+        select_only(1)
+        _state.CURRENT_PATTERN = 2
+        ui.openEventEditor(2 * 1024 + midi.REC_Chan_PianoRoll, midi.EE_PR)
+        self.execute(self.run_for(channel=1))
+        self.assertEqual(self.studio.notes, {(2, 1): [IDS[0]]})
+
+    def test_never_accept_keeps_nothing(self):
+        """Check: a run that only reads is cancelled once, without a confirming run."""
+        report = self.execute(self.run_for(accept="never"))
+        self.assertEqual(self.outcomes(report), ["cancelled"])
+        self.assertTrue(report.completed)
+        self.assertEqual(self.studio.notes, {})
+        self.assertEqual(self.studio.keys, [(prs.MENU_WINDOW, "enter"), (prs.SCRIPT_DIALOG, "escape")])
+
+    def test_dialog_that_opens_late_still_counts(self):
+        """Check: a dialog that takes 12 seconds to open is used as usual."""
+        self.studio.dialog_delay = 12.0
+        self.assertTrue(self.execute(self.run_for()).completed)
+
+    def test_twenty_channels(self):
+        """Check: twenty runs in one call leave one edit in each channel."""
+        _state.CHANNELS.extend(_state.Channel("Extra %d" % n) for n in range(17))
+        report = self.execute(*(self.run_for(n, channel=n) for n in range(20)))
+        self.assertTrue(report.completed, report)
+        self.assertEqual(len(self.studio.notes), 20)
+
+
+class UserClickTest(PianoRollTest):
+    """Tested feature: with accept="user" the server never accepts the dialog itself.
+    Check: the user accepts, cancels or does nothing; compare the edits, outcome and keys sent.
+    Mocks: FakeStudio: the fake FL modules, FL's windows and the Piano Roll script.
+    Test would be deprecated if: the server stops offering accept="user".
+    """
+
+    def click(self, accept, also=lambda: None):
+        """Close the first dialog as the user would, five seconds into the call."""
+        started = self.studio.now
+
+        def tick():
+            if self.studio.dialogs() and self.studio.now > started + 5:
+                self.studio.on_tick = lambda: None
+                self.studio.close_dialog(self.studio.dialogs()[0], accept)
+                also()
+        self.studio.on_tick = tick
+
+    def test_accepts_or_cancels(self):
+        """Check: either click ends the run as closed_by_user and is confirmed."""
+        for accept, notes in ((True, {(2, 1): [IDS[0]]}), (False, {})):
+            with self.subTest(accept=accept):
+                self.studio = FakeStudio(self.folder)
+                self.click(accept)
+                report = self.execute(self.run_for(accept="user"))
+                self.assertEqual(self.outcomes(report), ["closed_by_user"])
+                self.assertTrue(report.completed and report.runs[0].confirming_run)
+                self.assertEqual(self.studio.notes, notes)
+                self.assertNotIn((prs.SCRIPT_DIALOG, "enter"), self.studio.keys)
+
+    def test_no_click_cancels_and_stops(self):
+        """Check: after USER_SECONDS the dialog is cancelled, the confirming run still happens
+        and the next run doesn't."""
+        report = self.execute(self.run_for(0, accept="user"), self.run_for(1))
+        self.assertEqual(self.outcomes(report), ["user_timeout", "not_run"])
+        self.assertTrue(report.runs[0].confirming_run)
+        self.assertIn("didn't click", report.stopped_because)
+        self.assertEqual(self.studio.notes, {})
+        self.assertGreaterEqual(report.seconds, prs.USER_SECONDS)
+
+    def test_target_changed_with_the_click(self):
+        """Check: the user accepts and selects another channel; the edit is confirmed on its own
+        channel, then the call stops."""
+        self.click(True, lambda: select_only(2))
+        report = self.execute(self.run_for(0, accept="user"), self.run_for(1))
+        self.assertEqual(self.outcomes(report), ["closed_by_user", "not_run"])
+        self.assertTrue(report.runs[0].confirming_run)
+        self.assertIn("selected as the dialog closed", report.stopped_because)
+        self.assertEqual(self.studio.notes, {(2, 1): [IDS[0]]})
+
+
+class StopTest(PianoRollTest):
+    """Tested feature: the call stops at the first run that doesn't go as asked, keeps no edit it
+    can't vouch for, leaves nothing open, and says what did and didn't run.
+    Check: make the second of three runs go wrong in one way at a time.
+    Mocks: FakeStudio: the fake FL modules, FL's windows and the Piano Roll script.
+    Test would be deprecated if: the runner no longer stops at the first problem.
+    """
+
+    def three(self, **fields):
+        return self.execute(self.run_for(0), self.run_for(1, channel=2, **fields), self.run_for(2))
+
+    def check_stopped(self, report, outcome, text):
+        self.assertFalse(report.completed)
+        self.assertEqual(self.outcomes(report), ["accepted", outcome, "not_run"])
+        self.assertIn(text, report.stopped_because)
+        self.assertEqual(self.studio.notes, {(2, 1): [IDS[0]]})
+        self.assertFalse(ui.isInPopupMenu())
+        self.assertFalse((self.folder / prs.MARKER_NAME).exists())
+
+    def test_unexpected_title(self):
+        """Check: the script reports a refusal; its dialog is cancelled and its title saved."""
+        self.studio.make_title = lambda run_id: "%s %s %s |why" % (
+            SCRIPT, run_id, "refused" if run_id == IDS[1] else "ok")
+        report = self.three()
+        self.check_stopped(report, "unexpected_title", "other than the expected title")
+        self.assertEqual(report.runs[1].title_start, "%s %s refused" % (SCRIPT, IDS[1]))
+        self.assertEqual(self.studio.dialogs(), [])
+
+    def test_target_changes_while_the_dialog_opens(self):
+        """Check: another channel is selected once the dialog is open; the edit is cancelled."""
+        def title(run_id):
+            if run_id == IDS[1]:
+                select_only(0)
+            return "%s %s ok |" % (SCRIPT, run_id)
+        self.studio.make_title = title
+        self.check_stopped(self.three(), "target_changed", "it was cancelled")
+        self.assertEqual(self.studio.dialogs(), [])
+
+    def test_highlight_moves_before_enter(self):
+        """Check: the mouse moves the menu to another item after the script was highlighted; no
+        Enter is sent and the menu is closed."""
+        def move(command):
+            if command == "piano_roll.state" and ui.isInPopupMenu() and _state.CHANNELS[2].selected:
+                ui.down(1)
+        self.studio.on_call = move
+        self.check_stopped(self.three(), "failed", "couldn't be chosen")
+        # Only the first run and its confirming run.
+        self.assertEqual(self.studio.keys.count((prs.MENU_WINDOW, "enter")), 2)
+
+    def test_no_dialog(self):
+        """Check: FL starts the script but no dialog opens, such as when it failed to load."""
+        open_dialog = self.studio.open_dialog
+        self.studio.open_dialog = lambda: self.studio.run_id != IDS[1] and open_dialog()
+        self.check_stopped(self.three(), "no_dialog", "didn't open within 30 seconds")
+
+    def test_dialog_behind_a_slow_menu_is_cancelled(self):
+        """Check: FL starts the script but its menu stays open, so the run counts as failed; the
+        dialog that opened is cancelled rather than left for the user to accept by mistake."""
+        def title(run_id):
+            if run_id == IDS[1]:
+                _state.MENU_POSITION = 1
+            return "%s %s ok |" % (SCRIPT, run_id)
+        self.studio.make_title = title
+        self.check_stopped(self.three(), "failed", "couldn't be chosen")
+        self.assertEqual(self.studio.dialogs(), [])
+
+    def test_message_window(self):
+        """Check: FL opens an error message instead; it is left for the user, without any key."""
+        open_dialog = self.studio.open_dialog
+
+        def message():
+            if self.studio.run_id == IDS[1]:
+                self.studio.windows[900] = prs.MESSAGE_WINDOW
+            else:
+                open_dialog()
+        self.studio.open_dialog = message
+        report = self.three()
+        self.check_stopped(report, "other_window", "look at it and close it")
+        self.assertIn(900, self.studio.windows)
+        self.assertNotIn(prs.MESSAGE_WINDOW, [name for name, _ in self.studio.keys])
+        self.assertFalse(report.view_restored)
+
+    def test_dialog_that_does_not_close(self):
+        """Check: the dialog ignores the keys; the report says to close it, and the Piano Roll
+        isn't touched while it is open."""
+        self.studio.dialog_closes = False
+        report = self.execute(self.run_for(0), self.run_for(1))
+        self.assertEqual(self.outcomes(report), ["dialog_stuck", "not_run"])
+        self.assertIn("close it with Cancel", report.stopped_because)
+        self.assertNotIn("piano_roll.restore_view", self.studio.calls)
+
+    def test_bridge_fails_after_the_dialog_opened(self):
+        """Check: the FL script stops answering with the second dialog open; the dialog is
+        cancelled, not accepted."""
+        def fail(command):
+            if self.studio.dialogs() and self.studio.run_id == IDS[1]:
+                raise BridgeError("no answer")
+        self.studio.on_call = fail
+        self.check_stopped(self.three(), "failed", "no answer")
+        self.assertEqual(self.studio.dialogs(), [])
+
+    def test_confirming_run_fails(self):
+        """Check: the edit stays reported as accepted, without a confirming run, and the call
+        stops."""
+        seen = []
+
+        def title(run_id):
+            seen.append(run_id)
+            if len(seen) == 2:
+                select_only(0)
+            return "%s %s ok |" % (SCRIPT, run_id)
+        self.studio.make_title = title
+        report = self.execute(self.run_for(0), self.run_for(1))
+        self.assertEqual(self.outcomes(report), ["accepted", "not_run"])
+        self.assertFalse(report.runs[0].confirming_run)
+        self.assertIn("the confirming run failed", report.stopped_because)
+        self.assertEqual(self.studio.notes, {(2, 1): [IDS[0]]})
+
+    def test_channel_changed_since_it_was_listed(self):
+        """Check: a fingerprint from before the channel was renamed stops the run; the one
+        channel_list gives now is accepted."""
+        before = bridge._channel_summary(2)["channel_fingerprint"]
+        _state.CHANNELS[2].name = "Renamed"
+        self.check_stopped(self.three(channel_fingerprint=before), "failed", "precondition failed")
+        now = bridge._channel_summary(2)["channel_fingerprint"]
+        self.assertTrue(self.execute(self.run_for(3, channel=2, channel_fingerprint=now)).completed)
+
+    def test_project_loads_during_the_call(self):
+        """Check: FL loads another project after the first run; the next run is refused."""
+        opens = []
+
+        def load(command):
+            if command == "piano_roll.open":
+                opens.append(command)
+                if len(opens) == 3:  # After the first run and its confirming run.
+                    bridge._rotate_project_epoch()
+        self.studio.on_call = load
+        self.check_stopped(self.three(), "failed", "the project changed")
+
+
+class RefusalTest(PianoRollTest):
+    """Tested feature: a call that shouldn't start is refused before FL Studio is touched.
+    Check: set up one reason at a time, and compare the message and that FL saw no command but
+        reads; where the message says what to do, do it and check the call then works.
+    Mocks: FakeStudio: the fake FL modules, FL's windows and the Piano Roll script.
+    Test would be deprecated if: the runner no longer checks before starting.
+    """
+
+    def refused(self, text, *runs, **arguments):
+        with self.assertRaisesRegex(prs.PianoRollRefusal, text):
+            self.execute(*(runs or (self.run_for(),)), **arguments)
+        self.assertLessEqual(set(self.studio.calls), {"piano_roll.state"})
+        self.assertEqual(self.studio.keys, [])
+
+    def test_script_not_allowed(self):
+        """Check: a script the settings don't name is refused; one they name works."""
+        self.refused("not one of the scripts this server may start: other, edit_notes", name="Quantize")
+        self.assertTrue(self.execute(self.run_for()).completed)
+
+    def test_settings(self):
+        """Check: each missing or wrong setting; the setUp values are the fix the message names."""
+        for changes, text in (
+            ({prs.SCRIPTS_SETTING: " ; "}, "may start no Piano Roll script"),
+            ({prs.FOLDER_SETTING: ""}, "may start no Piano Roll script"),
+            ({prs.FOLDER_SETTING: "relative"}, "full path"),
+            ({prs.FOLDER_SETTING: str(self.folder / "missing")}, "existing folder"),
+        ):
+            with self.subTest(changes), mock.patch.dict(os.environ, changes):
+                self.refused(text)
+        self.assertTrue(self.execute(self.run_for()).completed)
+
+    def test_something_open_in_fl(self):
+        """Check: a dialog, a message or a menu is open; closing it lets the call work."""
+        for name in (prs.SCRIPT_DIALOG, prs.MESSAGE_WINDOW, prs.MENU_WINDOW):
+            with self.subTest(name):
+                self.studio = FakeStudio(self.folder)
+                self.studio.windows[50] = name
+                self.refused("close it first")
+                del self.studio.windows[50]
+                self.assertTrue(self.execute(self.run_for()).completed)
+
+    def test_no_main_window(self):
+        """Check: the bridge's process shows no FL main window, so there is nowhere to post to."""
+        del self.studio.windows[1]
+        self.refused("no visible main window")
+
+    def test_runs(self):
+        """Check: two runs with one ID are refused, since their saved titles would collide."""
+        self.refused("same run_id", self.run_for(0), self.run_for(0, channel=2))
+
+    def test_second_call_at_the_same_time(self):
+        """Check: a call made while another runs is refused; once that one ends it works."""
+        refused = []
+
+        def call_again():
+            self.studio.on_tick = lambda: None
+            with self.assertRaisesRegex(prs.PianoRollRefusal, "still running"):
+                self.execute(self.run_for(5))
+            refused.append(True)
+        self.studio.dialog_delay = 1.0
+        self.studio.on_tick = call_again
+        self.assertTrue(self.execute(self.run_for(0)).completed)
+        self.assertEqual(refused, [True])
+        self.assertTrue(self.execute(self.run_for(5)).completed)
+
+    def test_leftover_marker_is_removed(self):
+        """Check: a marker left by a server that stopped is gone before FL opens anything."""
+        marker = self.folder / prs.MARKER_NAME
+        marker.write_text('RUN_ID = "%s"\n' % IDS[9], encoding="ascii")
+        seen = []
+        self.studio.on_call = lambda command: command == "piano_roll.open" and seen.append(marker.exists())
+        self.execute(self.run_for())
+        self.assertFalse(seen[0])
+
+
+class FlScriptTest(PianoRollTest):
+    """Tested feature: the FL Studio script's own piano_roll commands.
+    Check: send commands to its dispatch and compare the answers and the fake FL state.
+    Mocks: the fake FL modules in tests/fakefl.
+    Test would be deprecated if: the FL Studio script stops targeting the Piano Roll.
+    """
+
+    def highlight(self):
+        self.studio.call("piano_roll.open", channel=1, index_scope="global", pattern=1)
+        return self.studio.call("piano_roll.highlight_script", name=SCRIPT)
+
+    def test_write_mode_off_allows_only_the_read(self):
+        """Check: with write mode off every command but piano_roll.state is refused."""
+        bridge.LEAN_WRITES_ENABLED = False
+        for command in ("open", "highlight_script", "close_menu", "restore_view"):
+            with self.subTest(command), self.assertRaisesRegex(BridgeCommandError, "prohibited"):
+                self.studio.call("piano_roll." + command)
+        self.assertEqual(self.studio.call("piano_roll.state")["channel_indices"], [0])
+
+    def test_script_missing_from_the_menu(self):
+        """Check: the search ends with the menu closed and names the script."""
+        self.studio.call("piano_roll.open", channel=1, index_scope="global", pattern=1)
+        with self.assertRaisesRegex(BridgeCommandError, "no script named 'missing'"):
+            self.studio.call("piano_roll.highlight_script", name="missing")
+        self.assertFalse(ui.isInPopupMenu())
+
+    def test_closed_job_closes_its_menu(self):
+        """Check: a newer request ends the search partway, as _pump does; the menu closes."""
+        ui.showWindow(midi.widPianoRoll)
+        job = bridge.cmd_piano_roll_highlight_script({"name": SCRIPT})
+        next(job)
+        next(job)
+        self.assertTrue(ui.isInPopupMenu())
+        job.close()
+        self.assertFalse(ui.isInPopupMenu())
+
+    def test_menu_left_open_is_closed_but_never_the_users(self):
+        """Check: with no server to choose the script, the idle callback closes the menu after
+        PIANO_ROLL_MENU_MAX_SECONDS; a menu the user opens later stays open."""
+        self.assertEqual(self.highlight()["hint"], SCRIPT)
+        with mock.patch.object(bridge.time, "monotonic") as clock:
+            clock.return_value = bridge._piano_roll_menu_since + bridge.PIANO_ROLL_MENU_MAX_SECONDS
+            bridge.OnIdle()
+            self.assertTrue(ui.isInPopupMenu())
+            clock.return_value += 0.1
+            bridge.OnIdle()
+            self.assertFalse(ui.isInPopupMenu())
+            _state.MENU_POSITION = 0
+            clock.return_value += 60
+            bridge.OnIdle()
+            self.assertTrue(ui.isInPopupMenu())
+
+    def test_chosen_menu_is_forgotten(self):
+        """Check: after the script was chosen, a menu the user opens at once is left alone."""
+        self.highlight()
+        ui.closeActivePopupMenu()
+        bridge.OnIdle()
+        _state.MENU_POSITION = 0
+        self.assertEqual(self.studio.call("piano_roll.close_menu"), {"closed": False})
+        self.assertTrue(ui.isInPopupMenu())
+
+    def test_bad_targets(self):
+        """Check: each target FL doesn't have is refused before anything is selected."""
+        for arguments in ({"channel": 99, "pattern": 1}, {"channel": 1, "pattern": 0},
+                          {"channel": 1, "pattern": 1000}, {"channel": True, "pattern": 1}):
+            with self.subTest(arguments), self.assertRaises(BridgeCommandError):
+                self.studio.call("piano_roll.open", index_scope="global", **arguments)
+        self.assertTrue(_state.CHANNELS[0].selected)
+
+
+class ToolTest(PianoRollTest):
+    def test_tools(self):
+        """Tested feature: the two MCP tools reach the runner and return its refusals as tool errors.
+        Check: call both tools through the server, once with a script that isn't allowed.
+        Mocks: FakeStudio, in place of the bridge client, Windows' API and the write mode check.
+        Test would be deprecated if: the piano_roll tools are removed."""
+        def writable(*_):
+            return types.SimpleNamespace(session_fingerprint=bridge.SESSION_FINGERPRINT)
+
+        async def use():
+            target = await mcp_server.piano_roll_get_target()
+            report = await mcp_server.piano_roll_run_script(SCRIPT, [self.run_for(accept="never")])
+            with self.assertRaisesRegex(mcp_server.ToolError, "not one of the scripts"):
+                await mcp_server.piano_roll_run_script("Quantize", [self.run_for()])
+            return target, report
+
+        with (mock.patch.object(prs, "get_client", return_value=self.studio),
+              mock.patch.object(prs, "NativeWindows", return_value=self.studio),
+              mock.patch.object(prs.VerifiedWriter, "_require_writable", writable)):
+            target, report = asyncio.run(use())
+        self.assertEqual((target.channel_indices, target.pattern_number), ([0], 1))
+        self.assertEqual(self.outcomes(report), ["cancelled"])
+
+
+@unittest.skipUnless(sys.platform == "win32", "Windows' own window functions")
+class NativeWindowsTest(unittest.TestCase):
+    def test_reads_titles_and_posts_keys(self):
+        """Tested feature: NativeWindows finds a process's windows, reads whole titles of any
+        length and posts keys to one window.
+        Check: make an off-screen window that can't take focus in this process, read its 30,000
+            character title back, post Escape, and read the two messages from its queue.
+        Mocks: none.
+        Test would be deprecated if: the server stops using window messages.
+        """
+        import ctypes
+        from ctypes import wintypes
+
+        user32 = ctypes.WinDLL("user32")
+        user32.CreateWindowExW.restype = wintypes.HWND
+        user32.CreateWindowExW.argtypes = [
+            wintypes.DWORD, wintypes.LPCWSTR, wintypes.LPCWSTR, wintypes.DWORD, ctypes.c_int, ctypes.c_int,
+            ctypes.c_int, ctypes.c_int, wintypes.HWND, wintypes.HMENU, wintypes.HINSTANCE, wintypes.LPVOID]
+        user32.DestroyWindow.argtypes = [wintypes.HWND]
+        user32.PeekMessageW.argtypes = [
+            ctypes.POINTER(wintypes.MSG), wintypes.HWND, wintypes.UINT, wintypes.UINT, wintypes.UINT]
+        title = "agent 0123456789abcdef " + "n" * 30000
+        # WS_EX_NOACTIVATE | WS_EX_TOOLWINDOW: no focus, no taskbar button.
+        # WS_POPUP | WS_VISIBLE, at a place no monitor covers.
+        window = user32.CreateWindowExW(
+            0x08000080, "Static", title, 0x90000000, -32000, -32000, 10, 10, None, None, None, None)
+        self.assertTrue(window)
+        windows = prs.NativeWindows()
+        try:
+            self.assertEqual(windows.visible(os.getpid()).get(window), "Static")
+            self.assertNotIn(window, windows.visible(os.getpid() + 1))
+            self.assertEqual(windows.title(window), title)
+            windows.post_key(window, "escape")
+            message = wintypes.MSG()
+            received = []
+            while user32.PeekMessageW(ctypes.byref(message), window, 0x0100, 0x0101, 1):
+                received.append((message.message, message.wParam, message.lParam & 0xFFFFFFFF))
+        finally:
+            user32.DestroyWindow(window)
+        self.assertEqual(received, [(0x0100, 0x1B, 0x00010001), (0x0101, 0x1B, 0xC0010001)])
+        self.assertFalse(windows.is_open(window))
+        with self.assertRaisesRegex(OSError, "no longer takes messages"):
+            windows.post_key(window, "enter")
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -118,3 +118,13 @@ def selectOneChannel(index, useGlobalIndex=False):
 
 def getRecEventId(index, useGlobalIndex=False):
     return int(index) * 1024
+
+
+def deselectAll():
+    for c in _state.CHANNELS:
+        c.selected = False
+
+
+def selectChannel(index, value=-1, useGlobalIndex=False):
+    c = _c(index)
+    c.selected = (not c.selected) if value == -1 else bool(value)

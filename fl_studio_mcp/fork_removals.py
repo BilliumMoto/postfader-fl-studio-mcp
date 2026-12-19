@@ -3,7 +3,8 @@
 This fork removes Piano Roll script generation (with the keyboard shortcut
 that ran each generated script inside FL Studio) and plug-in preset selection.
 Its MCP server registers no tool for either feature, and its FL Studio script
-does not accept their commands. The server functions that would still reach
+does not accept their commands. Running the user's own Piano Roll scripts
+(``piano_roll_scripts.py``) is a separate feature, which this fork adds. The server functions that would still reach
 either feature raise ``FeatureRemovedError`` with one of the messages below,
 and Production Runs and sound palettes refuse plans that need them before
 anything is written.
@@ -22,9 +23,9 @@ class FeatureRemovedError(RuntimeError):
 
 
 PIANO_ROLL_REMOVED = (
-    "Piano Roll scripting is removed in this fork of PostFader: it writes no "
-    "Piano Roll scripts, sends no Piano Roll run-script shortcut, and cannot "
-    "read or write Piano Roll notes."
+    "This fork of PostFader can't read or write Piano Roll notes itself: it "
+    "generates no Piano Roll scripts and sends no run-script shortcut. "
+    "piano_roll_run_script can run a Piano Roll script the user allowed."
 )
 
 PRESET_SELECTION_REMOVED = (

@@ -925,7 +925,7 @@ class ReadOnlyInspectorTests(unittest.TestCase):
 
     def test_mcp_surface_is_exactly_the_published_tool_set(self):
         """Tested feature: the server registers exactly the published tools, without the ones this fork removed.
-        Check: the listed tool names equal the union of the expected groups, number 80, exclude the Piano Roll and preset selection tools, and carry honest annotations.
+        Check: the listed tool names equal the union of the expected groups, number 82, exclude the Piano Roll and preset selection tools this fork removed, and carry honest annotations.
         Mocks: none.
         Test would be deprecated if: the server's tool surface stops being a fixed, published set.
         """
@@ -940,6 +940,7 @@ class ReadOnlyInspectorTests(unittest.TestCase):
             "session_get_capabilities",
             "project_get_summary",
             "project_get_history",
+            "piano_roll_get_target",
             "mixer_list_tracks",
             "mixer_get_track",
             "mixer_get_peak_watch",
@@ -1016,6 +1017,7 @@ class ReadOnlyInspectorTests(unittest.TestCase):
             "pattern_create",
             "playlist_add_markers",
             "automation_record_value",
+            "piano_roll_run_script",
         }
         workflow_state_tools = {
             "plugin_list_available",
@@ -1048,7 +1050,7 @@ class ReadOnlyInspectorTests(unittest.TestCase):
         )
         self.assertEqual(sum(len(group) for group in groups), len(set().union(*groups)))
         self.assertEqual(names, set().union(*groups))
-        self.assertEqual(len(names), 80)
+        self.assertEqual(len(names), 82)
         removed_by_fork = {
             "piano_roll_setup",
             "piano_roll_read_notes",
@@ -1061,7 +1063,7 @@ class ReadOnlyInspectorTests(unittest.TestCase):
         areas = (
             "session_", "project_", "transport_", "mixer_", "channel_", "pattern_",
             "playlist_", "automation_", "plugin_", "atlas_", "processing_", "sound_",
-            "audio_", "compose_", "run_", "review_", "render_",
+            "audio_", "compose_", "run_", "review_", "render_", "piano_roll_",
         )
         self.assertEqual([name for name in names if not name.startswith(areas)], [])
         # Only documented saved-project rendering is exposed; no generic
