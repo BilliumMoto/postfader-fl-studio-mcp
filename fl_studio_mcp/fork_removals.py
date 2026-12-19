@@ -4,10 +4,11 @@ This fork removes Piano Roll script generation (with the keyboard shortcut
 that ran each generated script inside FL Studio) and plug-in preset selection.
 Its MCP server registers no tool for either feature, and its FL Studio script
 does not accept their commands. Running the user's own Piano Roll scripts
-(``piano_roll_scripts.py``) is a separate feature, which this fork adds. The server functions that would still reach
-either feature raise ``FeatureRemovedError`` with one of the messages below,
-and Production Runs and sound palettes refuse plans that need them before
-anything is written.
+(``piano_roll_scripts.py``) is a separate feature, which this fork adds.
+
+The server functions that would still reach either removed feature raise
+``FeatureRemovedError`` with one of the messages below, and Production Runs and
+sound palettes refuse plans that need them before anything is written.
 
 The fork's live bridge to FL Studio also uses only MIDI. A client without MIDI
 enabled has no transport and reports the existing not-connected error, and

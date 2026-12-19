@@ -403,7 +403,8 @@ Notes: compose_* tools generate parts offline; compose_export_midi writes a
 checked Type-1 MIDI file. This build has no note tools of its own;
 piano_roll_run_script starts a Piano Roll script the user allowed, which can
 read or write notes. Follow that script's own instructions, and tell the user
-before each call, since it shows FL Studio's menu and a dialog on screen.
+and wait for their OK before each call, since it shows FL Studio's menu and a
+dialog on screen.
 Missing receipts mean an unknown outcome, not permission to retry. Step edits
 use the latest digest from channel_get_steps.
 
@@ -3292,7 +3293,7 @@ async def piano_roll_run_script(
     ],
     runs: Annotated[
         list[PianoRollRun],
-        Field(min_length=1, description="One run per channel and pattern, in order, as the script's own tool printed them."),
+        Field(min_length=1, max_length=100, description="One run per channel and pattern, in order, as the script's own tool printed them."),
     ],
     session_fingerprint: SessionFingerprintArg = None,
 ) -> PianoRollScriptReport:
@@ -3304,8 +3305,10 @@ async def piano_roll_run_script(
     each run it opens that channel's Piano Roll, starts the script from its
     menu, saves the title of the script's dialog for the script's own tool to
     read, and accepts or cancels the dialog as the run says. It stops at the
-    first run that doesn't go as asked; the rest are not_run. After a stop, read
-    the channel before trying again. Windows only. Never saves the project."""
+    first run that doesn't go as asked; the rest are not_run. After a stop, or
+    if this call times out, read the channel before trying again. Every run,
+    also a cancelled one, adds an entry to FL Studio's undo history. Windows
+    only. Never saves the project."""
     return await _mix(
         run_piano_roll_script, script_name, runs, session_fingerprint=session_fingerprint)
 

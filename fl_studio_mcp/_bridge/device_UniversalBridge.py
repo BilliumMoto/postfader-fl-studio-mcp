@@ -251,8 +251,8 @@ SESSION_FINGERPRINT = "%016x%016x" % (
 # The bounded mutation surface: persistent commands read FL back after a later
 # idle tick, while live-note dispatch reports only note-on/note-off delivery.
 # It is off unless FL is launched with this flag or a user-confirmed runtime
-# control request enables it. Neither path enables anything outside the twenty
-# explicit command names below.
+# control request enables it. Neither path enables anything outside the explicit
+# command names below.
 STARTUP_WRITES_ENABLED = (
     os.environ.get("FL_BRIDGE_ENABLE_WRITES", "").strip() == "1"
 )
@@ -5729,6 +5729,8 @@ def cmd_piano_roll_highlight_script(a):
     if not ui.getFocused(midi.widPianoRoll):
         raise ValueError("the Piano Roll is not open")
     highlighted = False
+    # Otherwise an item without a hint of its own could show the last run's.
+    ui.setHintMsg("")
     try:
         transport.globalTransport(midi.FPT_Menu, 1)
         yield

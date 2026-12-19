@@ -14,8 +14,8 @@ One run, for each entry the caller gives:
    The Piano Roll script imports it to know which of the caller's files to use.
 3. The server posts Enter to FL Studio's own menu window, and the Piano Roll
    script's dialog opens with the run's ID in its title.
-4. The server saves the title to the folder, checks that the target is still
-   selected, and posts Enter (accept) or Escape (cancel) to that dialog. Where
+4. The server checks that the target is still selected, saves the title to the
+   folder, and posts Enter (accept) or Escape (cancel) to that dialog. Where
    the caller says so, the user clicks instead.
 
 The posted keys are window messages to one FL Studio window each. They don't go
@@ -25,6 +25,7 @@ FL Studio doesn't have to be in front. Windows only.
 
 from __future__ import annotations
 
+import contextlib
 import ctypes
 import os
 import sys
@@ -34,7 +35,7 @@ from collections.abc import Callable
 from pathlib import Path
 from typing import Any, Literal, Protocol
 
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from .bridge_client import BridgeError, get_client
 from .verified_writer import VerifiedWriter
@@ -96,7 +97,10 @@ class _Model(BaseModel):
 
 
 class PianoRollRun(_Model):
-    run_id: str = Field(pattern=RUN_ID_PATTERN, description="The ID the script's dialog title must hold.")
+    run_id: str = Field(
+        pattern=RUN_ID_PATTERN,
+        description="The ID the script's dialog title must hold. Each ID starts the script for one edit only.",
+    )
     pattern: int = Field(ge=1, description="Pattern number.")
     channel: int = Field(ge=0, description="Global Channel Rack index from channel_list.")
     channel_fingerprint: str | None = Field(
@@ -114,8 +118,14 @@ class PianoRollRun(_Model):
     )
     confirm: bool = Field(
         default=True,
-        description="Run the script once more afterwards and cancel it, to record the notes FL stored.",
+        description="Run the script once more afterwards and cancel it, to record the notes FL stored. Required with accept=user, where nothing else shows what the user chose.",
     )
+
+    @model_validator(mode="after")
+    def _user_needs_confirm(self) -> PianoRollRun:
+        if self.accept == "user" and not self.confirm:
+            raise ValueError("accept=user needs confirm=true")
+        return self
 
 
 class PianoRollRunResult(_Model):
@@ -146,9 +156,9 @@ class Windows(Protocol):
     """The few operations on FL Studio's windows this module uses."""
 
     def visible(self, pid: int) -> dict[int, str]: ...
-    def title(self, window: int) -> str: ...
+    def title(self, window: int) -> str | None: ...
     def is_open(self, window: int) -> bool: ...
-    def post_key(self, window: int, key: Literal["enter", "escape"]) -> None: ...
+    def post_key(self, window: int, key: Literal["enter", "escape"]) -> bool: ...
 
 
 class NativeWindows:
@@ -197,23 +207,28 @@ class NativeWindows:
         done = self._user32.SendMessageTimeoutW(window, message, size, buffer, 2, 2000, ctypes.byref(answer))
         return answer.value if done else None
 
-    def title(self, window: int) -> str:
+    def title(self, window: int) -> str | None:
+        """Return the whole title, or None if FL Studio didn't answer."""
+
         length = self._send(window, 0x000E, 0, None)  # WM_GETTEXTLENGTH
-        if not length:
-            return ""
+        if length is None:
+            return None
         text = ctypes.create_unicode_buffer(length + 1)
-        self._send(window, 0x000D, length + 1, ctypes.cast(text, ctypes.c_void_p))  # WM_GETTEXT
-        return text.value
+        copied = self._send(window, 0x000D, length + 1, ctypes.cast(text, ctypes.c_void_p))  # WM_GETTEXT
+        return None if copied is None else text.value
 
     def is_open(self, window: int) -> bool:
         return bool(self._user32.IsWindowVisible(window))
 
-    def post_key(self, window: int, key: Literal["enter", "escape"]) -> None:
+    def post_key(self, window: int, key: Literal["enter", "escape"]) -> bool:
+        """Post a key. Return False if the window is already gone."""
+
         code, down, up = self._KEYS[key]
-        # lParam is signed, and the key-up value has its top bit set.
-        for message, value in ((0x0100, down), (0x0101, up - (1 << 32))):
-            if not self._user32.PostMessageW(window, message, code, value):
-                raise OSError("FL Studio's window no longer takes messages")
+        posted = bool(self._user32.PostMessageW(window, 0x0100, code, down))
+        # FL Studio acts on the key-down, so the window may be gone by now. lParam is
+        # signed, and the key-up value has its top bit set.
+        self._user32.PostMessageW(window, 0x0101, code, up - (1 << 32))
+        return posted
 
 
 def settings() -> tuple[tuple[str, ...], Path]:
@@ -273,6 +288,15 @@ class PianoRollScriptRunner:
             raise PianoRollRefusal("runs must hold at least one run.")
         if len({run.run_id for run in runs}) != len(runs):
             raise PianoRollRefusal("Two runs have the same run_id.")
+        used = [
+            run.run_id for run in runs
+            if any((self.folder / (run.run_id + suffix)).exists() for suffix in (RUN_SUFFIX, CONFIRM_SUFFIX))
+        ]
+        if used:
+            raise PianoRollRefusal(
+                "These runs were already started: %s. Look at their results before anything else; to "
+                "do more, prepare runs with new IDs." % ", ".join(used)
+            )
         connection = (require_writable or VerifiedWriter()._require_writable)(session_fingerprint)
         self.session = str(connection.session_fingerprint)
         # The FL Studio script builds its fingerprint from its process ID and a counter.
@@ -284,7 +308,9 @@ class PianoRollScriptRunner:
         return self.client.call("piano_roll.state")
 
     def _on_target(self, run: PianoRollRun) -> bool:
-        state = self._state()
+        return self._matches(self._state(), run)
+
+    def _matches(self, state: dict[str, Any], run: PianoRollRun) -> bool:
         return (
             state["session_fingerprint"] == self.session
             and state["channel_indices"] == [run.channel]
@@ -302,7 +328,7 @@ class PianoRollScriptRunner:
 
     # -- one run ---------------------------------------------------------
 
-    def _start(self, run: PianoRollRun) -> int:
+    def _start(self, run: PianoRollRun, suffix: str) -> int:
         """Open the target, start the script and return its dialog."""
 
         guard = {"expected_before": {"channel_fingerprint": run.channel_fingerprint}} if run.channel_fingerprint else {}
@@ -313,43 +339,62 @@ class PianoRollScriptRunner:
         if not opened["verified"]:
             raise _Stop("target_changed", "FL Studio didn't open the Piano Roll of that channel and pattern")
         before = self.windows.visible(self.pid)
+        if suffix == RUN_SUFFIX:
+            # Uses the ID up, whatever happens next: the script may make its edit.
+            (self.folder / (run.run_id + suffix)).touch(exist_ok=False)
         marker = self.folder / MARKER_NAME
         marker.write_text('RUN_ID = "%s"\n' % run.run_id, encoding="ascii")
         try:
             self._choose_script(run, before)
             return self._await_dialog(run, before)
         except BaseException:
-            # The dialog may have opened anyway, such as when FL Studio answered late.
+            # The dialog may have opened while another problem ended the wait.
             late = self._find_dialog(run, before)
             if late is not None:
                 self._close(late, "escape")
             raise
         finally:
             # The Piano Roll script reads the marker before its dialog opens.
-            marker.unlink(missing_ok=True)
+            self._remove_marker()
+
+    def _remove_marker(self) -> None:
+        # Another program, such as a virus scanner, can hold the file. Leaving it is
+        # safe, since the next run replaces it; failing here would leave a dialog open.
+        with contextlib.suppress(OSError):
+            (self.folder / MARKER_NAME).unlink(missing_ok=True)
 
     def _choose_script(self, run: PianoRollRun, before: dict[int, str]) -> None:
+        """Post Enter to the menu. From then on the script may start, so return and let
+        the caller wait for its dialog, however the menu behaves."""
+
         self.client.call(
             "piano_roll.highlight_script", name=self.script_name, session_fingerprint=self.session)
-        chosen = False
+        posted = closed = False
         try:
+            # FL Studio 26.2.1 shows two menu windows, and only one takes the key.
             for menu, name in self.windows.visible(self.pid).items():
                 if menu in before or name != MENU_WINDOW:
                     continue
-                # Checked right before each key, since the mouse moves the highlight.
+                # Checked right before each key, since the mouse moves the highlight. FL
+                # Studio answers only after it has handled the key posted before.
                 state = self._state()
-                if not state["menu_open"] or state["hint"] != self.script_name or not self._on_target(run):
+                if not (state["menu_open"] and state["hint"] == self.script_name and self._matches(state, run)):
                     break
-                self.windows.post_key(menu, "enter")
-                # Watches the window rather than asking the FL Studio script, which
-                # can't answer while FL Studio builds the dialog.
-                if self._wait(1.0, lambda: not self.windows.is_open(menu)):
-                    chosen = True
+                posted = self.windows.post_key(menu, "enter") or posted
+                closed = self._wait(1.0, lambda: not self.windows.is_open(menu))
+                if closed:
                     break
+        except BridgeError:
+            if not posted:
+                raise
         finally:
-            if not chosen:
-                self.client.call("piano_roll.close_menu")
-        if not chosen:
+            if not closed:
+                try:
+                    self.client.call("piano_roll.close_menu")
+                except BridgeError:
+                    # The FL Studio script closes the menu by itself after a few seconds.
+                    pass
+        if not posted:
             raise _Stop("failed", "the script couldn't be chosen from the Piano Roll menu")
 
     def _find_dialog(self, run: PianoRollRun, before: dict[int, str]) -> int | None:
@@ -357,7 +402,7 @@ class PianoRollScriptRunner:
             if (
                 name == SCRIPT_DIALOG
                 and window not in before
-                and run.run_id in self.windows.title(window)[:TITLE_START_LENGTH]
+                and run.run_id in (self.windows.title(window) or "")[:TITLE_START_LENGTH]
             ):
                 return window
         return None
@@ -372,6 +417,8 @@ class PianoRollScriptRunner:
             for window, name in self.windows.visible(self.pid).items():
                 if window in before or name not in (SCRIPT_DIALOG, MESSAGE_WINDOW):
                     continue
+                if name == SCRIPT_DIALOG and self.windows.title(window) is None:
+                    continue  # FL Studio is busy, so the title can't be read yet.
                 # A dialog that is still opening may not have its title yet.
                 if self.clock() - strangers.setdefault(window, self.clock()) > STRANGER_SECONDS:
                     raise _Stop(
@@ -387,61 +434,77 @@ class PianoRollScriptRunner:
                 "with Cancel" % DIALOG_SECONDS)
         return window
 
-    def _close(self, window: int, key: Literal["enter", "escape"]) -> None:
+    def _close(self, window: int, key: Literal["enter", "escape"]) -> bool:
+        """Close a script dialog. Return False if the user closed it before any key was posted."""
+
+        posted = False
         for _ in range(2):
             if not self.windows.is_open(window):
-                return
-            self.windows.post_key(window, key)
+                return posted
+            posted = self.windows.post_key(window, key) or posted
             if self._wait(CLOSE_SECONDS, lambda: not self.windows.is_open(window)):
-                return
+                return posted
         raise _Stop("dialog_stuck", "the script's dialog didn't close; close it with Cancel")
+
+    def _cancel(self, window: int) -> str:
+        """Cancel a dialog and return what became of its edit."""
+
+        if self._close(window, "escape"):
+            return "it was cancelled"
+        return "the user closed its dialog first, so its edit may be there"
 
     def _run(self, run: PianoRollRun, result: dict[str, Any]) -> str | None:
         """Do one run and set its outcome. Return why the call must stop after it, if it must."""
 
-        window, title = self._open_and_save(run, RUN_SUFFIX)
+        window, title = self._open(run, RUN_SUFFIX)
         result["title_start"] = title.partition("|")[0].strip()[:TITLE_START_LENGTH]
         if not title.startswith(run.keep_title):
-            self._close(window, "escape")
             raise _Stop(
                 "unexpected_title",
-                "the script reported something other than the expected title; it was cancelled")
+                "the script reported something other than the expected title; " + self._cancel(window))
+        stop = None
         if run.accept == "user":
-            if not self._wait(USER_SECONDS, lambda: not self.windows.is_open(window)):
-                self._close(window, "escape")
+            result["outcome"] = "closed_by_user"
+            if not self._wait(USER_SECONDS, lambda: not self.windows.is_open(window)) and self._close(window, "escape"):
                 result["outcome"] = "user_timeout"
                 return "the user didn't click within %d seconds; it was cancelled" % USER_SECONDS
-            result["outcome"] = "closed_by_user"
-        elif run.accept == "auto":
-            self._close(window, "enter")
-            result["outcome"] = "accepted"
+        elif self._close(window, "enter" if run.accept == "auto" else "escape"):
+            result["outcome"] = "accepted" if run.accept == "auto" else "cancelled"
         else:
-            self._close(window, "escape")
-            result["outcome"] = "cancelled"
-        if not self._on_target(run):
-            return "another channel or pattern was selected as the dialog closed"
-        return None
+            result["outcome"] = "closed_by_user"
+            stop = "the user closed the script's dialog first, so its edit may or may not be there"
+        # The dialog is closed, so a problem here can't change the outcome.
+        try:
+            if not self._on_target(run):
+                stop = stop or "another channel or pattern was selected as the dialog closed"
+        except BridgeError as error:
+            stop = stop or "FL Studio didn't answer after the dialog closed: %s" % error
+        return stop
 
     def _confirm(self, run: PianoRollRun) -> None:
-        window, _ = self._open_and_save(run, CONFIRM_SUFFIX)
-        self._close(window, "escape")
+        window, title = self._open(run, CONFIRM_SUFFIX)
+        if not self._close(window, "escape"):
+            raise _Stop("closed_by_user", "the user closed its dialog first, so the edit may have been made twice")
+        (self.folder / (run.run_id + CONFIRM_SUFFIX)).write_text(title, encoding="utf-8")
 
-    def _open_and_save(self, run: PianoRollRun, suffix: str) -> tuple[int, str]:
-        """Start the script, save its dialog's title and check the target."""
+    def _open(self, run: PianoRollRun, suffix: str) -> tuple[int, str]:
+        """Start the script and return its dialog and title, read from the right target."""
 
-        window = self._start(run)
+        window = self._start(run, suffix)
         try:
             title = self.windows.title(window)
-            (self.folder / (run.run_id + suffix)).write_text(title, encoding="utf-8")
+            if title is None:
+                raise OSError("the title of the script's dialog couldn't be read")
             on_target = self._on_target(run)
+            if on_target and suffix == RUN_SUFFIX:
+                (self.folder / (run.run_id + suffix)).write_text(title, encoding="utf-8")
         except BaseException:
             self._close(window, "escape")
             raise
         if not on_target:
-            self._close(window, "escape")
             raise _Stop(
                 "target_changed",
-                "another channel or pattern was selected during the run; it was cancelled")
+                "another channel or pattern was selected during the run; " + self._cancel(window))
         return window, title
 
     # -- the call --------------------------------------------------------
@@ -463,7 +526,7 @@ class PianoRollScriptRunner:
         if view["menu_open"] or {SCRIPT_DIALOG, MESSAGE_WINDOW, MENU_WINDOW} & set(windows.values()):
             raise PianoRollRefusal("FL Studio has a menu or dialog open; close it first.")
         # A server that stopped during a run can have left one.
-        (self.folder / MARKER_NAME).unlink(missing_ok=True)
+        self._remove_marker()
         results: list[dict[str, Any]] = [
             {"run_id": run.run_id, "pattern": run.pattern, "channel": run.channel,
              "outcome": "not_run", "confirming_run": False, "title_start": None}

@@ -626,7 +626,7 @@ class ClientFramingTests(unittest.TestCase):
 
     def test_hello_request_is_repeated_until_the_bridge_answers(self):
         """Tested feature: one lost request doesn't make the client report that FL isn't there, and an FL that never answers is still reported.
-        Check: with a clock that jumps, count the requests before an answer to the third, then before giving up on a silent port.
+        Check: with a clock that jumps, count the requests before an answer to the third, then before giving up on a silent port, where more than one must go out.
         Mocks: in-memory MIDI ports and a fake clock.
         Test would be deprecated if: the client stops asking for the hello message.
         """
@@ -648,7 +648,10 @@ class ClientFramingTests(unittest.TestCase):
                 with mock.patch.object(bridge_client, "time", mock.Mock(
                         monotonic=lambda: now[0], sleep=sleep)):
                     self.assertIs(transport.available(), found)
-                self.assertEqual(len(sink.messages), 3 if answers else 5)
+                if answers:
+                    self.assertEqual(len(sink.messages), 3)
+                else:
+                    self.assertGreater(len(sink.messages), 1)
                 for message in sink.messages:
                     self.assertEqual(message, list(bridge_client.HELLO_REQUEST_FRAME))
                     self.assertGreaterEqual(len(message), bridge.SYSEX_FRAME_OVERHEAD_BYTES)

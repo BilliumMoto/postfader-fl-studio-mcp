@@ -152,12 +152,16 @@ already have, on Windows, once you name them in the MCP server's environment:
 | `FL_PIANO_ROLL_SCRIPTS` | The scripts' names as FL Studio's Piano Roll menu shows them, separated by `;`. |
 | `FL_PIANO_ROLL_FOLDER` | The full path of an existing folder for the script's requests and results. |
 
+The desktop bundle (`manifest.json`) has no setting for them, so this needs a
+client whose configuration you edit yourself.
+
 For each channel and pattern, the server opens that Piano Roll, writes
 `current_run.py` (one line, `RUN_ID = "..."`) to the folder, and chooses the
 script from the Piano Roll menu. The script must:
 
 - read `RUN_ID` from `current_run.py` when FL Studio loads it, and find what to
-  do under that ID. FL Studio's Piano Roll Python can't open files but can
+  do under that ID. Python keeps imported modules between runs, so remove
+  `current_run` from `sys.modules` before importing it. FL Studio's Piano Roll Python can't open files but can
   import modules, so requests can be Python modules too;
 - open a `ScriptDialog` whose title holds that ID in its first 160 characters.
   The title is the script's only way to report back, and it can be long: a
@@ -166,7 +170,8 @@ script from the Piano Roll menu. The script must:
 
 This is a limit of FL Studio: while a call runs, a menu and a small dialog show
 on screen for about two seconds per run, and moving the mouse over the menu or
-clicking in FL Studio can stop it. Tell the user before each call. FL Studio
+clicking in FL Studio can stop it. Tell the user and wait for their OK before
+each call. FL Studio
 doesn't need to be in front, and the server sends no mouse or keyboard input:
 it posts Enter or Escape to FL Studio's own menu and dialog windows. Every run,
 also a cancelled one, adds an entry to FL Studio's undo history.

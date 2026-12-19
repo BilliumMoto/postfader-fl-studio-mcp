@@ -16,7 +16,6 @@ def globalTransport(command, value, pmeflags=midi.PME_System, flags=midi.GT_All)
     elif command == midi.FPT_Menu:
         # Opens with nothing highlighted; the first step down reaches item 0.
         _state.MENU_POSITION = -1
-        _state.HINT = ""
     return midi.GT_Global
 def getSongPos(mode=-1):
     return _state.SONG_POS_TICKS if mode == 2 else _state.SONG_POS

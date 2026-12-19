@@ -746,9 +746,22 @@ its title shows the notes FL Studio stored. The titles are saved as
 `<run_id>.run.txt` and `<run_id>.confirm.txt` in the configured folder, for the
 script's own tool to read; the result holds only the part before the first `|`.
 
-The call stops at the first run that doesn't go as asked, and the later ones
-are `not_run`. `stopped_because` says why. Read the channel before trying
-again: an accepted edit without a confirming run may or may not be there.
+Each `run_id` starts the script for one edit only; a call that names a used one
+is refused. The call stops at the first run that doesn't go as asked, and the
+later ones are `not_run`, so their IDs are still unused. `stopped_because` says
+why. Read the channel before trying again: an edit without a confirming run may
+or may not be there.
+
+| `outcome` | Meaning |
+| --- | --- |
+| `accepted`, `cancelled` | The server closed the dialog, as `accept` said. |
+| `closed_by_user` | The user closed the dialog, by accepting or cancelling; only the confirming run shows which. |
+| `user_timeout` | With `accept="user"`, nobody clicked within 60 seconds; the server cancelled it. |
+| `unexpected_title` | The script's title didn't start with `keep_title`, such as a refusal; cancelled. |
+| `target_changed` | Another channel or pattern was selected during the run; cancelled. |
+| `no_dialog`, `other_window`, `dialog_stuck` | The dialog didn't open, FL Studio opened something else, or the dialog didn't close. Look at FL Studio. |
+| `failed` | The run couldn't be started or FL Studio stopped answering. |
+| `not_run` | An earlier run stopped the call. |
 
 FL Studio script commands: `piano_roll.state` (read), and, with write mode on,
 `piano_roll.open`, `piano_roll.highlight_script`, `piano_roll.close_menu` and
