@@ -117,4 +117,17 @@ def selectOneChannel(index, useGlobalIndex=False):
 
 
 def getRecEventId(index, useGlobalIndex=False):
+    # FL counts a local index within the channel group shown, so the fake refuses one
+    # rather than open another channel.
+    assert useGlobalIndex, "a local channel index"
     return int(index) * 1024
+
+
+def deselectAll():
+    for c in _state.CHANNELS:
+        c.selected = False
+
+
+def selectChannel(index, value=-1, useGlobalIndex=False):
+    c = _c(index)
+    c.selected = (not c.selected) if value == -1 else bool(value)

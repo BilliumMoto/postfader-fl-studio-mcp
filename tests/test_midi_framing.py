@@ -596,6 +596,94 @@ class ClientFramingTests(unittest.TestCase):
         )
         self.assertEqual(sink.messages, [])
 
+    def test_client_and_bridge_connect_without_a_timed_hello(self):
+        """Tested feature: a client finds a bridge that sends nothing until asked, and the bridge stays silent otherwise, so FL's Debug log doesn't fill.
+        Check: idle the bridge for 500 ticks and see no message; then let the client look for it, passing what each side sends to the other. A second request before the answer went out adds no second answer.
+        Mocks: in-memory MIDI ports in place of the loopback port and FL's MIDI output.
+        Test would be deprecated if: the bridge announces itself on a timer again.
+        """
+        fl_side = bridge._MidiTransport()
+        sent = []
+        with mock.patch.object(bridge.device, "midiOutSysex", lambda data: sent.append(bytes(data))):
+            for _ in range(500):
+                fl_side.flush()
+            self.assertEqual(sent, [])
+            fl_side.feed(bytes(bridge_client.HELLO_REQUEST_FRAME))
+            waiting = len(fl_side.outbox)
+            fl_side.feed(bytes(bridge_client.HELLO_REQUEST_FRAME))
+            self.assertEqual(len(fl_side.outbox), waiting)
+            fl_side.flush()
+            sent.clear()
+
+            class Loopback:
+                def send_message(self, message):
+                    # FL hands the script everything on the port, then runs OnIdle.
+                    fl_side.feed(bytes(message))
+                    fl_side.flush()
+
+                def get_message(self):
+                    return (list(sent.pop(0)), 0.0) if sent else None
+
+            self.transport.midi_in = self.transport.midi_out = Loopback()
+            self.transport._open = lambda: True
+            self.assertTrue(self.transport.available())
+        self.assertEqual(self.transport.bridge_protocol_version, bridge.PROTOCOL_VERSION)
+        self.assertEqual(fl_side.partial, {})
+
+    def test_hello_request_that_cannot_be_sent_drops_the_ports(self):
+        """Tested feature: a MIDI port that fails as the client asks for the hello message is reopened by the next call.
+        Check: send_message raises; the ports and their lock are released, and a second call opens new ports and connects.
+        Mocks: in-memory MIDI ports, and an ownership lock that records its release.
+        Test would be deprecated if: the client stops asking for the hello message.
+        """
+        hello = frame(bridge.TAG_RESPONSE, 0, 0, 1, bridge._MidiTransport()._hello().encode("ascii"))
+        dead = mock.Mock(send_message=mock.Mock(side_effect=OSError("port gone")))
+        ownership = mock.Mock()
+        ports = [(QueueMidiIn(), dead), (QueueMidiIn(hello), SinkMidiOut())]
+
+        def open_ports():
+            if self.transport.midi_in is None:
+                self.transport.midi_in, self.transport.midi_out = ports.pop(0)
+                self.transport._ownership = ownership
+            return True
+        self.transport._open = open_ports
+        with self.assertRaisesRegex(OSError, "port gone"):
+            self.transport.available()
+        ownership.release.assert_called_once_with()
+        self.assertTrue(self.transport.available())
+
+    def test_hello_request_is_repeated_until_the_bridge_answers(self):
+        """Tested feature: one lost request doesn't make the client report that FL isn't there, and an FL that never answers is still reported.
+        Check: with a clock that jumps, count the requests before an answer to the third, then before giving up on a silent port, where more than one must go out.
+        Mocks: in-memory MIDI ports and a fake clock.
+        Test would be deprecated if: the client stops asking for the hello message.
+        """
+        hello = frame(bridge.TAG_RESPONSE, 0, 0, 1, bridge._MidiTransport()._hello().encode("ascii"))
+        for answers, found in ((True, True), (False, False)):
+            with self.subTest(answers=answers):
+                transport = bridge_client._MidiTransport("unused", timeout=0)
+                sink = SinkMidiOut()
+                port = QueueMidiIn()
+                now = [100.0]
+
+                def sleep(seconds):
+                    now[0] += seconds
+                    if answers and len(sink.messages) == 3 and not port.messages:
+                        port.messages.append((list(hello), 0.0))
+
+                transport.midi_in, transport.midi_out = port, sink
+                transport._open = lambda: True
+                with mock.patch.object(bridge_client, "time", mock.Mock(
+                        monotonic=lambda: now[0], sleep=sleep)):
+                    self.assertIs(transport.available(), found)
+                if answers:
+                    self.assertEqual(len(sink.messages), 3)
+                else:
+                    self.assertGreater(len(sink.messages), 1)
+                for message in sink.messages:
+                    self.assertEqual(message, list(bridge_client.HELLO_REQUEST_FRAME))
+                    self.assertGreaterEqual(len(message), bridge.SYSEX_FRAME_OVERHEAD_BYTES)
+
     def test_v012_heartbeat_fails_before_any_request_with_upgrade_path(self):
         error, sink, transport = self.legacy_mismatch("windows")
         self.assertEqual(error.bridge_protocol_version, 2)

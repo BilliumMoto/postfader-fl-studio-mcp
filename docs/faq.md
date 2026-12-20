@@ -1,6 +1,6 @@
 # PostFader FAQ
 
-> **Fork note.** This fork of PostFader removes Piano Roll scripting, plug-in preset selection, and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 80 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
+> **Fork note.** This fork of PostFader replaces upstream's Piano Roll scripting with a tool that runs Piano Roll scripts you allow, and removes plug-in preset selection and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 82 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
 
 Short answers about PostFader, the FL Studio MCP server. For step-by-step
 installation, see the [setup guide](setup.md).
@@ -106,8 +106,10 @@ See [FL Studio limits](fl-constraints.md).
 
 ### Does it work on Piano Roll notes?
 
-Not in this fork, which removed Piano Roll scripting. It can still generate
-parts and export them as MIDI files. See [FORK.md](../FORK.md).
+Through a Piano Roll script of your own, on Windows. This fork writes no Piano
+Roll scripts; `piano_roll_run_script` starts one you allow, and that script
+reads or writes the notes. See [Piano Roll scripts](setup.md#piano-roll-scripts).
+PostFader can also generate parts and export them as MIDI files.
 
 ## Safety and privacy
 

@@ -1,6 +1,6 @@
 # External security and architecture review scope
 
-> **Fork note.** This fork of PostFader removes Piano Roll scripting, plug-in preset selection, and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 80 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
+> **Fork note.** This fork of PostFader replaces upstream's Piano Roll scripting with a tool that runs Piano Roll scripts you allow, and removes plug-in preset selection and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 82 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](../FORK.md).
 
 Status: deferred. No independent security or architecture review has been
 performed or commissioned for this repository. The current scope is a trusted,

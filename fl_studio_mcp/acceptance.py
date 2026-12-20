@@ -491,6 +491,7 @@ def read_acceptance_arguments(
         "session_get_capabilities": {},
         "project_get_summary": {},
         "project_get_history": {},
+        "piano_roll_get_target": {},
         "playlist_get_selection": {},
         "mixer_list_tracks": {
             "only_used": False,

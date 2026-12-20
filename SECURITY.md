@@ -1,6 +1,6 @@
 # Security policy
 
-> **Fork note.** This fork of PostFader removes Piano Roll scripting, plug-in preset selection, and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 80 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](FORK.md).
+> **Fork note.** This fork of PostFader replaces upstream's Piano Roll scripting with a tool that runs Piano Roll scripts you allow, and removes plug-in preset selection and the TCP and file mailbox transports; its live bridge to FL Studio uses only MIDI, and it has 82 tools. Passages below that describe those features, and tool counts below, apply to upstream PostFader, not to this fork. See [FORK.md](FORK.md).
 
 PostFader is intended for a trusted, single-user macOS or Windows workstation.
 It is not designed as a remote service, a multi-user control plane, or a
@@ -89,7 +89,7 @@ Every SysEx frame, assembled request or response, incomplete-message pool, and
 bridge queue has a hard size or count ceiling. Fragments must use a consistent
 non-zero total, an in-range sequence number, and contiguous parts; incomplete
 messages expire after roughly ten seconds. The client accepts response fragments
-only for its current serialized request ID, plus the small heartbeat on ID zero.
+only for its current serialized request ID, plus the small hello message on ID zero.
 Malformed or excess traffic is discarded rather than retained indefinitely.
 
 Bridge command protocol 2 and MIDI wire protocol 2 are separate compatibility
@@ -201,9 +201,13 @@ paths in prompts.
 
 Creative file tools can also write caller-selected Type-1 MIDI paths. Existing
 files are refused unless the request explicitly sets `overwrite=true`; the
-result is reopened and parsed before success is reported. This fork removed
-Piano Roll scripting: it writes no `Postfader_Apply.pyscript` and never sends
-FL Studio the Piano Roll run-script shortcut. Other tools are unchanged: on
+result is reopened and parsed before success is reported. This fork writes
+no Piano Roll scripts and never sends FL Studio the Piano Roll run-script
+shortcut. `piano_roll_run_script` starts only scripts named in
+`FL_PIANO_ROLL_SCRIPTS`, in write mode, and writes only to
+`FL_PIANO_ROLL_FOLDER`; what a script does to the notes is up to that script.
+It posts Enter and Escape to FL Studio's menu and script dialog windows, which
+can't reach another program's windows. Other tools are unchanged: on
 macOS, `plugin_list_available` and `plugin_load` still drive FL Studio's menus
 through System Events, which focuses FL Studio and sends it keystrokes (see
 [FORK.md](FORK.md)).

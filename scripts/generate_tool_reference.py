@@ -63,6 +63,11 @@ GROUPS = (
         ("pattern_", "playlist_", "automation_"),
     ),
     (
+        "Piano Roll scripts",
+        "Run Piano Roll scripts of your own that the server's configuration allows. Windows only.",
+        ("piano_roll_",),
+    ),
+    (
         "Plug-ins and presets",
         "Loaded plug-in parameters, presets, drum pads, and loading on macOS.",
         ("plugin_",),

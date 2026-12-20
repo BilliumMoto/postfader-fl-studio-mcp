@@ -134,6 +134,13 @@ ACTIVE_MIXER_TRACK = 0
 ARRANGEMENT_MARKERS = []
 VISIBLE_WINDOWS = set()
 RECORDED_AUTOMATION_EVENTS = []
+# The Piano Roll's menu: its items, the highlighted one (None: closed, -1: open
+# with none), FL's hint text, and which channel the open Piano Roll shows.
+PIANO_ROLL_MENU = ["Open...", "Quantize", "Arpeggiate"]
+MENU_POSITION = None
+HINT = ""
+FOCUSED_WINDOW = None
+PIANO_ROLL_CHANNEL = None
 
 
 # Parameters FL has dropped into "waiting for pickup"; see plugins.setParamValue.
@@ -147,6 +154,12 @@ def reset():
     global SONG_POS_TICKS, CURRENT_TIME, SELECTION_START, SELECTION_END, LOOP_MODE
     global REC_PPQ, TIME_SIGNATURE_NUMERATOR, ACTIVE_MIXER_TRACK
     global ARRANGEMENT_MARKERS, VISIBLE_WINDOWS, RECORDED_AUTOMATION_EVENTS
+    global PIANO_ROLL_MENU, MENU_POSITION, HINT, FOCUSED_WINDOW, PIANO_ROLL_CHANNEL
+    PIANO_ROLL_MENU = ["Open...", "Quantize", "Arpeggiate"]
+    MENU_POSITION = None
+    HINT = ""
+    FOCUSED_WINDOW = None
+    PIANO_ROLL_CHANNEL = None
     UNDO = []
     UNDO_POSITION = 0
     SWALLOW_NEXT_PARAM_WRITE[0] = False

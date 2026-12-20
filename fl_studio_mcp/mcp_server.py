@@ -146,6 +146,14 @@ from .performance import (
     TrackBInspector,
     TrackBMutationsUnavailable,
 )
+from .piano_roll_scripts import (
+    PianoRollRefusal,
+    PianoRollRun,
+    PianoRollScriptReport,
+    PianoRollTarget,
+    read_target,
+    run_piano_roll_script,
+)
 from .creation_pipeline.processing import ProcessingPlan, ProcessingRequest
 from .plugin_atlas_mcp import (
     AtlasGetProductRequest,
@@ -392,7 +400,11 @@ plugin_list_available and plugin_load add missing instruments or effects from
 FL's Add menu; match exact menu names and use write mode like any setter.
 
 Notes: compose_* tools generate parts offline; compose_export_midi writes a
-checked Type-1 MIDI file. This build cannot read or write Piano Roll notes.
+checked Type-1 MIDI file. This build has no note tools of its own;
+piano_roll_run_script starts a Piano Roll script the user allowed, which can
+read or write notes. Follow that script's own instructions, and tell the user
+and wait for their OK before each call, since it shows FL Studio's menu and a
+dialog on screen.
 Missing receipts mean an unknown outcome, not permission to retry. Step edits
 use the latest digest from channel_get_steps.
 
@@ -556,6 +568,7 @@ async def _run_with_refusals(invoke):
         FeatureRemovedError,
         RemovedTransportSettingsError,
         IncompatibleFLStudio,
+        PianoRollRefusal,
         ReadOnlyViolation,
         SoundSelectionAuthorizationError,
         SoundSelectionSessionError,
@@ -3249,6 +3262,58 @@ async def review_export_delivery(
     project is not saved or changed. Preview the content first with review_get
     view=delivery_manifest."""
     return await _mix(export_review_delivery_manifest, request)
+
+
+# ---------------------------------------------------------------------------
+# piano_roll: the user's own Piano Roll scripts (added by this fork)
+# ---------------------------------------------------------------------------
+
+
+@mcp.tool(
+    name="piano_roll_get_target",
+    annotations=READ_ONLY.model_copy(update={"title": "Get the Piano Roll target"}),
+)
+async def piano_roll_get_target() -> PianoRollTarget:
+    """Read the selected channels and pattern and whether a Piano Roll is visible.
+
+    Read-only. The Piano Roll can show a channel other than the selected one,
+    and FL Studio doesn't say which; piano_roll_run_script opens its own
+    target, so it isn't affected."""
+    return await _mix(read_target)
+
+
+@mcp.tool(
+    name="piano_roll_run_script",
+    annotations=MUTATING.model_copy(update={"title": "Run an allowed Piano Roll script"}),
+)
+async def piano_roll_run_script(
+    script_name: Annotated[
+        str,
+        Field(min_length=1, max_length=128, description="Exact name of a script this server's configuration allows."),
+    ],
+    runs: Annotated[
+        list[PianoRollRun],
+        Field(min_length=1, max_length=100, description="One run per channel and pattern, in order, as the script's own tool printed them."),
+    ],
+    session_fingerprint: SessionFingerprintArg = None,
+) -> PianoRollScriptReport:
+    """Run one of the user's own Piano Roll scripts on one or more channels.
+
+    Before calling, tell the user and wait for their OK: FL Studio's menu and a
+    small dialog show on screen for a few seconds per run, and their mouse or
+    keyboard can interfere until the call returns. Requires write mode. For
+    each run it opens that channel's Piano Roll, starts the script from its
+    menu, saves the title of the script's dialog for the script's own tool to
+    read, and accepts or cancels the dialog as the run says. It can't tell
+    whether an edit was made, only that the steps were carried out: read the
+    saved titles with the script's own tool. It stops at the first run that
+    doesn't go as asked; the rest are not_run. After a stop, read the channel
+    before trying again. If this call times out, it may still be
+    running: a new one is refused until it ends. Every run, also a cancelled
+    one, adds an entry to FL Studio's undo history. Windows only. Never saves
+    the project."""
+    return await _mix(
+        run_piano_roll_script, script_name, runs, session_fingerprint=session_fingerprint)
 
 
 # ---------------------------------------------------------------------------

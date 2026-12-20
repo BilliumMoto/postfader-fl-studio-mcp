@@ -759,7 +759,7 @@ class ReadOnlyInspector:
                 limitations=[PIANO_ROLL_REMOVED],
                 evidence=[CapabilityEvidence(
                     kind=fixture,
-                    detail="This build registers no Piano Roll tool, and its bridge rejects the Piano Roll commands.",
+                    detail="This build's Piano Roll tools run the user's own scripts and return no notes.",
                 )],
             ),
             CapabilityRecord(

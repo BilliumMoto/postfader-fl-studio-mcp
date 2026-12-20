@@ -16,9 +16,10 @@ Design constraints this file works within:
   in practice is MIDI SysEx through FL's own `device` module. This fork of
   the bridge starts only that transport; the TCP and file mailbox classes
   remain below for deterministic tests but are never started.
-* This fork also removed Piano Roll targeting and plug-in preset selection:
-  their commands are in no command list and not in HANDLERS, so the bridge
-  refuses them like any unknown command.
+* This fork also removed upstream's Piano Roll targeting and plug-in preset
+  selection: their commands are in no command list and not in HANDLERS, so the
+  bridge refuses them like any unknown command. Its own piano_roll commands
+  are below.
 * Every FL API call must happen on FL Studio's own thread. FL calls `OnIdle`
   roughly every 20 ms, so all I/O is polled there and nothing touches the API
   from a background thread.
@@ -139,6 +140,9 @@ MAX_PARAM_INDEX_SCAN = 8192
 SYSEX_ID = 0x7D
 TAG_REQUEST = 0x01
 TAG_RESPONSE = 0x02
+# A client asks for the hello message with this tag. Bridges from before it
+# existed ignore the tag and send the hello about once a second instead.
+TAG_HELLO_REQUEST = 0x03
 # Command/result semantics remain bridge protocol 2. MIDI has a separate wire
 # version because v0.13 added correlated responses and changed the frame size;
 # v0.12 is the implicit wire protocol 1.
@@ -248,8 +252,8 @@ SESSION_FINGERPRINT = "%016x%016x" % (
 # The bounded mutation surface: persistent commands read FL back after a later
 # idle tick, while live-note dispatch reports only note-on/note-off delivery.
 # It is off unless FL is launched with this flag or a user-confirmed runtime
-# control request enables it. Neither path enables anything outside the twenty
-# explicit command names below.
+# control request enables it. Neither path enables anything outside the explicit
+# command names below.
 STARTUP_WRITES_ENABLED = (
     os.environ.get("FL_BRIDGE_ENABLE_WRITES", "").strip() == "1"
 )
@@ -278,6 +282,7 @@ READ_ONLY_COMMANDS = frozenset({
     "patterns.list",
     "patterns.find_empty",
     "playlist.list",
+    "piano_roll.state",
 })
 SESSION_CONTROL_COMMANDS = frozenset({
     "session.set_write_mode",
@@ -329,6 +334,10 @@ LEAN_WRITE_COMMANDS = frozenset({
     "sequencer.set",
     "channel.trigger_note",
     "channels.rerollLoopStarterLoop",
+    "piano_roll.open",
+    "piano_roll.highlight_script",
+    "piano_roll.close_menu",
+    "piano_roll.restore_view",
 })
 
 MAX_PENDING_JOBS = 32
@@ -5490,8 +5499,9 @@ def _arrangement_marker_names():
     return names
 
 
-# The two Piano Roll handlers below are unreachable in this fork, which
-# removed Piano Roll support: neither is in HANDLERS.
+# The two Piano Roll handlers below are unreachable in this fork: neither is in
+# HANDLERS. The fork's own commands, piano_roll.*, replace them; see "Piano
+# Roll scripts" below.
 def cmd_creative_piano_roll_target(a):
     """Observe the current editor target without changing selection or notes."""
     if a:
@@ -5618,6 +5628,192 @@ def cmd_creative_prepare_piano_roll(a):
         "session_precondition_applied": a.get("session_fingerprint") is not None,
         "project_saved": False,
     }
+
+
+# ---------------------------------------------------------------------------
+# Piano Roll scripts (added by this fork)
+# ---------------------------------------------------------------------------
+#
+# These commands show one channel's Piano Roll and highlight one named script in
+# its menu. They cannot choose it: while FL is in the background, FL Studio
+# 26.2.1 ignores ui.enter() and the transport's Enter for menu items. The MCP
+# server chooses it by posting Enter to FL's own menu window.
+
+# Steps down the Piano Roll menu before giving up; a menu with 12 scripts took
+# 23. Each step costs one idle tick.
+PIANO_ROLL_MENU_MAX_STEPS = 200
+# How long a highlighted menu may stay open before OnIdle closes it, so a server
+# that stopped cannot leave one on the user's screen.
+PIANO_ROLL_MENU_MAX_SECONDS = 3.0
+# time.monotonic() when piano_roll.highlight_script left its menu open, or None.
+_piano_roll_menu_since = None
+
+
+def _piano_roll_state():
+    return {
+        "channel_indices": _selected_channels(),
+        "pattern_number": _strict_integer(patterns.patternNumber(), "current pattern"),
+        "piano_roll_visible": bool(ui.getVisible(midi.widPianoRoll)),
+        "menu_open": bool(ui.isInPopupMenu()),
+        "hint": ui.getHintMsg(),
+        "session_fingerprint": SESSION_FINGERPRINT,
+    }
+
+
+def cmd_piano_roll_state(a):
+    """Read the selected target and the menu state.
+
+    FL does not say which channel the Piano Roll shows. It can differ from the
+    selected one, because selecting a channel does not change an open Piano Roll.
+    """
+    if a:
+        raise ValueError("piano_roll.state accepts no arguments")
+    return _piano_roll_state()
+
+
+def _open_piano_roll(channel):
+    # True: a global index. The default is an index into the channel group shown.
+    ui.openEventEditor(
+        channels.getRecEventId(channel, True) + midi.REC_Chan_PianoRoll,
+        midi.EE_PR)
+
+
+def cmd_piano_roll_open(a):
+    """Select one channel and pattern and open that channel's Piano Roll.
+
+    It always opens, even when the target is already selected and a Piano Roll
+    is visible, since that one may show another channel. In FL Studio 26.2.1
+    opening the channel already shown leaves it open; if a build closes it
+    instead, the second open brings it back.
+    """
+    _require_global_scope(a)
+    channel = _channel_index(a.get("channel"))
+    pattern = _strict_integer(a.get("pattern"), "pattern")
+    maximum = _strict_integer(patterns.patternMax(), "maximum pattern number")
+    if pattern < 1 or pattern > maximum:
+        raise ValueError("pattern must be within the live range 1..%d" % maximum)
+    _check_session_precondition(a)
+    _expect_channel(a, _channel_identity_snapshot(channel), (), "Piano Roll target")
+    if ui.isInPopupMenu():
+        raise ValueError("a menu is open in FL Studio; close it first")
+    patterns.jumpToPattern(pattern)
+    channels.selectOneChannel(channel, True)
+    _open_piano_roll(channel)
+    yield
+    if not ui.getVisible(midi.widPianoRoll):
+        _open_piano_roll(channel)
+        yield
+    state = _piano_roll_state()
+    state["verified"] = (
+        state["channel_indices"] == [channel]
+        and state["pattern_number"] == pattern
+        and state["piano_roll_visible"]
+    )
+    return state
+
+
+def cmd_piano_roll_highlight_script(a):
+    """Open the Piano Roll menu and step down to the script with this exact name.
+
+    Leaves the menu open on the script for the caller to choose, and closes it
+    in every other case.
+    """
+    global _piano_roll_menu_since
+    name = a.get("name")
+    if not isinstance(name, str) or not name or len(name) > 128:
+        raise ValueError("name must be the script's name, 1..128 characters")
+    _check_session_precondition(a)
+    if ui.isInPopupMenu():
+        raise ValueError("a menu is open in FL Studio; close it first")
+    ui.setFocused(midi.widPianoRoll)
+    yield
+    if not ui.getFocused(midi.widPianoRoll):
+        raise ValueError("the Piano Roll is not open")
+    highlighted = False
+    # Otherwise an item without a hint of its own could show the last run's.
+    ui.setHintMsg("")
+    try:
+        transport.globalTransport(midi.FPT_Menu, 1)
+        yield
+        for _ in range(PIANO_ROLL_MENU_MAX_STEPS):
+            if not ui.isInPopupMenu():
+                raise ValueError("the Piano Roll menu closed before the script was found")
+            ui.down(1)
+            yield
+            if ui.getHintMsg() == name:
+                highlighted = True
+                break
+        if not highlighted:
+            raise ValueError("the Piano Roll menu has no script named %r" % name)
+        _piano_roll_menu_since = time.monotonic()
+        return _piano_roll_state()
+    finally:
+        # Also runs when the job is closed, such as by a newer request.
+        if not highlighted and ui.isInPopupMenu():
+            ui.closeActivePopupMenu()
+
+
+def cmd_piano_roll_close_menu(a):
+    """Close the menu piano_roll.highlight_script left open, if it still is."""
+    if a:
+        raise ValueError("piano_roll.close_menu accepts no arguments")
+    closed = _piano_roll_menu_since is not None and bool(ui.isInPopupMenu())
+    _close_piano_roll_menu()
+    return {"closed": closed}
+
+
+def _close_piano_roll_menu():
+    global _piano_roll_menu_since
+    if _piano_roll_menu_since is not None:
+        _piano_roll_menu_since = None
+        if ui.isInPopupMenu():
+            ui.closeActivePopupMenu()
+
+
+def _expire_piano_roll_menu():
+    """Called on every idle tick, outside _jobs, which a new request ends."""
+    global _piano_roll_menu_since
+    if _piano_roll_menu_since is None:
+        return
+    if not ui.isInPopupMenu():
+        # Chosen or closed. Forget it, so a menu the user opens is left alone.
+        _piano_roll_menu_since = None
+    elif time.monotonic() - _piano_roll_menu_since > PIANO_ROLL_MENU_MAX_SECONDS:
+        _close_piano_roll_menu()
+
+
+def cmd_piano_roll_restore_view(a):
+    """Select the given channels and pattern again and reopen or hide the Piano Roll.
+
+    A visible Piano Roll comes back on the first of the channels. FL does not say
+    which channel it showed before, so that can differ.
+    """
+    indices = a.get("channel_indices")
+    if not isinstance(indices, list):
+        raise ValueError("channel_indices must be a list")
+    indices = [_channel_index(index) for index in indices]
+    pattern = _strict_integer(a.get("pattern"), "pattern")
+    if pattern < 1 or pattern > int(patterns.patternMax()):
+        raise ValueError("pattern is outside the live range")
+    visible = _strict_bool_arg(a, "piano_roll_visible")
+    _check_session_precondition(a)
+    patterns.jumpToPattern(pattern)
+    if visible and indices:
+        _open_piano_roll(indices[0])
+    elif not visible:
+        ui.hideWindow(midi.widPianoRoll)
+    yield
+    channels.deselectAll()
+    for index in indices:
+        channels.selectChannel(index, 1, True)
+    yield
+    state = _piano_roll_state()
+    state["verified"] = (
+        state["channel_indices"] == sorted(indices)
+        and state["pattern_number"] == pattern
+        and state["piano_roll_visible"] == visible
+    )
+    return state
 
 
 def cmd_arrangement_add_markers(a):
@@ -5832,6 +6028,11 @@ def cmd_automation_record_value(a):
 # so upstream changes to them still merge.
 HANDLERS = {
     "ping": cmd_ping,
+    "piano_roll.state": cmd_piano_roll_state,
+    "piano_roll.open": cmd_piano_roll_open,
+    "piano_roll.highlight_script": cmd_piano_roll_highlight_script,
+    "piano_roll.close_menu": cmd_piano_roll_close_menu,
+    "piano_roll.restore_view": cmd_piano_roll_restore_view,
     "session.set_write_mode": cmd_session_set_write_mode,
     "project.info": cmd_project_info,
     "project.history": cmd_project_history,
@@ -6452,6 +6653,10 @@ class _MidiTransport:
         if (len(data) < 10 or len(data) > MAX_SYSEX_INPUT_FRAME_BYTES
                 or data[0] != 0xF0 or data[1] != SYSEX_ID):
             return
+        if data[2] == TAG_HELLO_REQUEST:
+            if not self.outbox:
+                self._send(TAG_RESPONSE, 0, [self._hello()])
+            return
         if data[2] != TAG_REQUEST:
             return                      # our own echo, or someone else's
         try:
@@ -6598,11 +6803,10 @@ class _MidiTransport:
                 return
             sent += 1
 
-        # Heartbeat, so the MCP server can tell a live bridge from a dead one.
+        # No timed hello: loopback ports echo every message back into FL, which
+        # would fill its Debug log. Clients ask with TAG_HELLO_REQUEST.
         self.ticks += 1
         self._expire_partial()
-        if self.ticks % 50 == 0 and not self.outbox:
-            self._send(TAG_RESPONSE, 0, [self._hello()])
 
 
 def _start_server():
@@ -6785,6 +6989,7 @@ def OnIdle():
     try:
         _idle_tick += 1
         _pump()
+        _expire_piano_roll_menu()
         # Only records whose scheduled/finally note-off failed are retried;
         # notes whose duration has not elapsed remain registered but untouched.
         _cleanup_active_notes()
