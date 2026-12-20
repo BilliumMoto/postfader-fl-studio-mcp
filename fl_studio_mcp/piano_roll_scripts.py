@@ -392,6 +392,10 @@ class PianoRollScriptRunner:
         )
         if not opened["verified"]:
             raise _Stop("FL Studio didn't open the Piano Roll of that channel and pattern")
+        # A second dialog of this run's edit has the same ID, and must not pass for the confirming run's.
+        left = self._look(stranger_seconds=0)
+        if left is not None:
+            raise _Stop(left)
         if suffix == RUN_SUFFIX:
             # Uses the ID up, whatever happens next: the script may make its edit.
             (self.folder / (run.run_id + suffix)).touch(exist_ok=False)
@@ -406,7 +410,9 @@ class PianoRollScriptRunner:
                 # The script reads the marker before its dialog opens, and must do nothing without it.
                 self._remove_marker()
             if self.dialog is None:
-                raise _Stop("the script's dialog wasn't seen within %d seconds" % DIALOG_SECONDS)
+                raise _Stop(
+                    "the script's dialog wasn't seen within %d seconds; the mouse may have picked another "
+                    "menu item, so check the channel" % DIALOG_SECONDS)
             window, title = self.dialog, self.windows.title(self.dialog)
             if title is None:
                 raise _Stop("the title of the script's dialog couldn't be read")
@@ -520,6 +526,8 @@ class PianoRollScriptRunner:
                 if not self._wait(USER_SECONDS, lambda: not self.windows.is_open(window)):
                     stop = "no click closed the dialog within %d seconds, so Escape was sent" % USER_SECONDS
             except _Stop as error:
+                if not self.windows.is_open(window):
+                    result["outcome"] = "finished"
                 raise _Stop("%s%s" % (error, self._abandon())) from error
         self._close(window, "enter" if run.accept == "auto" else "escape")
         result["outcome"] = "finished"

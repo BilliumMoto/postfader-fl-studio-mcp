@@ -364,6 +364,14 @@ class UserClickTest(PianoRollTest):
         self.assertIn("read it and close it", report.stopped_because)
         self.assertEqual(self.studio.notes, {})
 
+    def test_message_after_the_click(self):
+        """Check: the user accepts and the script's edit fails, so FL shows a message; the dialog did
+        close, so the run counts as finished, and the report says to read the channel."""
+        self.click(True, lambda: self.studio.windows.update({900: prs.MESSAGE_WINDOW}))
+        report = self.execute(self.run_for(0, accept="user"), self.run_for(1))
+        self.assertEqual(self.outcomes(report), ["finished", "not_run"])
+        self.assertIn("read it and close it; " + prs.READ_FIRST, report.stopped_because)
+
     def test_target_changed_with_the_click(self):
         """Check: the user accepts and selects another channel; the edit is confirmed on its own
         channel, then the call stops."""
@@ -727,7 +735,41 @@ class StopTest(PianoRollTest):
         report = self.execute(self.run_for(0), self.run_for(1))
         self.assertFalse(report.completed)
         self.assertIn("another script's dialog; look at it and close it", report.stopped_because)
+        self.assertIn(prs.READ_FIRST, report.stopped_because)
+        self.assertFalse(report.runs[0].confirming_run)
+        self.assertFalse((self.folder / (IDS[0] + prs.CONFIRM_SUFFIX)).exists())
         self.assertEqual(report.runs[1].outcome, "not_run")
+
+    def test_dialog_that_opens_as_the_view_is_restored(self):
+        """Check: the run's dialog opens only after the server gave up on it; the report says to
+        close it."""
+        self.studio.open_dialog, open_dialog = lambda: None, self.studio.open_dialog
+        self.studio.on_call = lambda command: command == "piano_roll.restore_view" and open_dialog()
+        report = self.execute(self.run_for())
+        self.assertIn("another script's dialog; look at it and close it", report.stopped_because)
+        self.assertEqual(len(self.studio.dialogs()), 1)
+
+    def test_mouse_picks_another_item(self):
+        """Check: the mouse moves the highlight between the last look and the key, in a run that only
+        reads; the report says another item may have been picked."""
+        post_key = self.studio.post_key
+
+        def moved(window, key):
+            if self.studio.visible(self.studio.pid).get(window) == prs.MENU_WINDOW:
+                _state.MENU_POSITION = _state.PIANO_ROLL_MENU.index("Quantize")
+            return post_key(window, key)
+        self.studio.post_key = moved
+        report = self.execute(self.run_for(accept="never"))
+        self.assertIn("picked another menu item, so check the channel", report.stopped_because)
+
+    def test_menu_windows_that_close_slowly(self):
+        """Check: the menu window that took the key stays open a while beside another one; the
+        second gets no key, so each run starts the script once."""
+        self.studio.on_call = lambda command: command == "piano_roll.highlight_script" and (
+            self.studio.windows.update({102: prs.MENU_WINDOW, 103: prs.MENU_WINDOW}))
+        report = self.execute(self.run_for())
+        self.assertTrue(report.completed, report)
+        self.assertEqual(self.studio.keys.count((prs.MENU_WINDOW, "enter")), 2)
 
     def test_user_picks_from_the_menu_first(self):
         """Check: the user picks the highlighted script before the server's Enter and its dialog
