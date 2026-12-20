@@ -754,7 +754,7 @@ class StopTest(PianoRollTest):
         self.studio.dialog_closes = False
         report = self.execute(self.run_for(0), self.run_for(1))
         self.assertEqual(self.outcomes(report), ["stopped", "not_run"])
-        self.assertIn("close it with Cancel", report.stopped_because)
+        self.assertIn("close it with the X in its corner", report.stopped_because)
         self.assertNotIn("piano_roll.restore_view", self.studio.calls)
         self.studio.dialog_closes = True
         self.studio.close_dialog(self.studio.dialogs()[0], accept=False)

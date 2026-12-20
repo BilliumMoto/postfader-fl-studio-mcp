@@ -167,7 +167,8 @@ folder, and chooses the script from the Piano Roll menu. The script must:
 - open a `ScriptDialog` whose title holds that ID in its first 160 characters.
   The title is the script's only way to report back, and it can be long: a
   title of 28,560 characters arrived whole in FL Studio 26.2.1;
-- make its edits in `apply`, so cancelling the dialog undoes them;
+- make its edits in `apply`, so cancelling the dialog (Escape or the X in its
+  corner) undoes them;
 - edit nothing when `CONFIRMING` is `True`, whatever the user clicks, and show
   the notes it finds in the title. This second run is the only way to see
   whether the edit was made;

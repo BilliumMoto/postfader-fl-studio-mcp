@@ -437,7 +437,7 @@ class PianoRollScriptRunner:
         self._wait(LATE_SECONDS, look, check=False)
         self.expected_id = None
         if self.dialog is None:
-            return "; if the script's dialog opens later, close it with Cancel"
+            return "; if the script's dialog opens later, close it with the X in its corner"
         try:
             self._close(self.dialog, "escape")
         except _Stop as stop:
@@ -504,7 +504,7 @@ class PianoRollScriptRunner:
             with contextlib.suppress(BridgeError):
                 self.client.call("piano_roll.state")
         if not self._wait(CLOSE_SECONDS, closed, check=False):
-            raise _Stop("the script's dialog didn't close; close it with Cancel")
+            raise _Stop("the script's dialog didn't close; close it with the X in its corner")
         self.dialog = None
 
     def _run(self, run: PianoRollRun, result: dict[str, Any]) -> str | None:
