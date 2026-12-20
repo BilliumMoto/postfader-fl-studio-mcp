@@ -8,11 +8,11 @@ caller says which title start means the dialog may be accepted.
 
 One run, for each entry the caller gives:
 
-1. The FL Studio script selects the target, opens its Piano Roll, and steps the
-   Piano Roll menu down to the script's name.
+1. The FL Studio script selects the target and opens its Piano Roll.
 2. The server writes ``current_run.py`` into the folder, holding the run's ID.
    The Piano Roll script imports it to know which of the caller's files to use.
-3. The server posts Enter to FL Studio's own menu window, and the Piano Roll
+3. The FL Studio script steps the Piano Roll menu down to the script's name. The
+   server posts Enter to FL Studio's own menu window, and the Piano Roll
    script's dialog opens with the run's ID in its title.
 4. The server checks that the target is still selected, saves the title to the
    folder, and posts Enter (accept) or Escape (cancel) to that dialog. Where
@@ -73,6 +73,7 @@ USER_SECONDS = 60.0
 POLL_SECONDS = 0.03
 # The dialog's title text before its first "|", which the result quotes.
 TITLE_START_LENGTH = 160
+# No test follows this advice, since only the user's own script can read the channel.
 READ_FIRST = "read the channel before trying again, since the edit may be there"
 
 Outcome = Literal["finished", "stopped", "not_run"]
@@ -258,6 +259,7 @@ def _read_state(client: Any) -> dict[str, Any]:
     except BridgeCommandError as error:
         if "unknown command" not in str(error):
             raise
+        # No test follows this advice, which restarts FL Studio.
         raise PianoRollRefusal(
             "FL Studio runs an older Universal Bridge script without these commands. Close FL Studio, "
             "rerun setup to install the current one, and start FL Studio again.") from error

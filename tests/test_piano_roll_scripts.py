@@ -508,6 +508,32 @@ class StopTest(PianoRollTest):
         self.assertFalse(ui.isInPopupMenu())
         self.assertFalse((self.folder / prs.MARKER_NAME).exists())
 
+    def test_expected_text_later_in_the_title(self):
+        """Check: the title holds the expected text, but doesn't start with it; the edit isn't accepted."""
+        self.studio.make_title = lambda run_id: "refused %s %s ok |" % (SCRIPT, run_id)
+        report = self.execute(self.run_for())
+        self.assertIn("other than the expected title", report.stopped_because)
+        self.assertEqual(self.studio.notes, {})
+
+    def test_menu_closed_during_the_search(self):
+        """Check: the menu closes before the search reaches the script, as when the user picks it
+        there. Its dialog is cancelled, and the run counts as started: its ID can't be used again."""
+        down = ui.down
+
+        def pick(steps):
+            down(steps)
+            ui.closeActivePopupMenu()
+            ui.setHintMsg("")
+            self.studio.start_script((self.folder / prs.MARKER_NAME).read_text())
+            self.studio.open_dialog()
+        with mock.patch.object(ui, "down", pick):
+            report = self.execute(self.run_for())
+        self.assertIn("closed before the script was found", report.stopped_because)
+        self.assertIn(prs.READ_FIRST, report.stopped_because)
+        self.assertEqual((self.studio.dialogs(), self.studio.notes), ([], {}))
+        with self.assertRaises(prs.PianoRollRefusal):
+            self.execute(self.run_for())
+
     def test_unexpected_title(self):
         """Check: the script reports a refusal; its dialog is cancelled and its title saved."""
         self.studio.make_title = lambda run_id: "%s %s %s |why" % (

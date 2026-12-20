@@ -266,7 +266,7 @@ state only; it does not save the open project or capture unsaved changes.
 FL's controller scripting API can select a global channel and pattern and show
 the Piano Roll, but it cannot enumerate or edit the score. FL exposes those
 notes to a separate `.pyscript` runtime instead. This fork runs the user's own
-scripts in it; the rest of this section describes upstream.
+scripts in it.
 
 What the fork relies on, measured in FL Studio 26.2.1 (build 5875):
 
@@ -280,9 +280,9 @@ What the fork relies on, measured in FL Studio 26.2.1 (build 5875):
 - Scripts share one set of globals, so a script can find functions an earlier
   one defined.
 
-Upstream PostFader installs a small user-run bootstrap and atomically replaces
-one generated **Postfader Apply** script for each requested inspection, write,
-or transform.
+The rest of this section describes upstream PostFader, not this fork. It
+installs a small user-run bootstrap and atomically replaces one generated
+**Postfader Apply** script for each requested inspection, write, or transform.
 
 The controller bridge verifies the intended channel, pattern, and Piano Roll
 visibility before the host sends the platform shortcut. Editor navigation is
